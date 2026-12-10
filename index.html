@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ATELIER BIOSTATISTICA — 臨床生物統計與圖表客製化典藏系統</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <!-- SheetJS for direct client-side Excel (.xlsx / .xls) parsing -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <div class="atelier-topbar">
+    ATELIER BIOSTATISTICA &nbsp;·&nbsp; QUIET PRECISION IN CLINICAL RESEARCH &amp; PUBLICATION GRAPHICS
+  </div>
+
+  <header class="atelier-header">
+    <div class="header-inner">
+      <div class="brand-row">
+        <div class="brand-meta">EDITION MMXXVI · BIOSTATISTICS SUITE</div>
+        <div class="brand-center">
+          <h1 class="brand-title">ATELIER BIOSTATISTICA</h1>
+          <div class="brand-subtitle">Clinical Analytics · Seaborn Graphics · Research Dossier</div>
+        </div>
+        <div class="brand-actions">
+          <span id="backendStatus" class="engine-indicator" title="靜態瀏覽器引擎與本地 Python Seaborn 雙模支援">Browser Vector Engine</span>
+          <button class="btn-lp btn-sm" onclick="App.switchTab('vault')">
+            報告典藏室 <span id="vaultCountBadge" class="vault-badge">0</span>
+          </button>
+        </div>
+      </div>
+
+      <nav class="atelier-nav" role="tablist">
+        <button class="nav-tab active" data-tab="data" onclick="App.switchTab('data')">
+          <span class="nav-num">01</span> 資料工坊 · 上傳與欄位辨識
+        </button>
+        <button class="nav-tab" data-tab="map" onclick="App.switchTab('map')">
+          <span class="nav-num">02</span> 檢定地圖 · 有母數 ↔ 無母數
+        </button>
+        <button class="nav-tab" data-tab="medA" onclick="App.switchTab('medA')">
+          <span class="nav-num">03</span> 醫療生統 A · 存活與多變項並排表
+        </button>
+        <button class="nav-tab" data-tab="medB" onclick="App.switchTab('medB')">
+          <span class="nav-num">04</span> 醫療生統 B · 風險 / ROC / 檢定力
+        </button>
+        <button class="nav-tab" data-tab="vault" onclick="App.switchTab('vault')">
+          <span class="nav-num">05</span> 報告典藏室 · 存取與匯出
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <div class="dataset-ribbon">
+    <div class="ribbon-inner">
+      <div class="ribbon-pills">
+        <span class="ribbon-item">當前資料集：<strong id="ribbonDatasetName">未載入</strong></span>
+        <span class="ribbon-item">樣本數：<strong id="ribbonRowCount">0</strong> 筆</span>
+        <span class="ribbon-item">欄位數：<strong id="ribbonColCount">0</strong> 欄</span>
+        <span class="ribbon-item">缺失值策略：<strong id="ribbonMissingMode">成對/分析時排除 (Listwise)</strong></span>
+      </div>
+      <div class="btn-group">
+        <button class="btn-lp btn-sm" onclick="App.loadSample('clinical_master')">載入臨床綜合世代 (N=180)</button>
+        <button class="btn-lp btn-sm" onclick="App.loadSample('skewed_cytokine')">載入偏態小樣本範例 (N=36)</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="atelier-main">
+    <!-- ==================== TAB 01: DATA ATELIER ==================== -->
+    <section id="tab-data" class="tab-panel active">
+      <div class="section-header">
+        <div>
+          <div class="section-eyebrow">STEP 01 · DATA INGESTION &amp; PROFILING</div>
+          <h2 class="section-title">資料工坊：上傳 Excel / CSV 與自動欄位診斷</h2>
+          <p class="section-desc">支援直接拖曳上傳 .xlsx、.xls、.csv 原始檔案，自動辨識連續/二元/類別變數、常態性檢定與缺失值處理。</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="lp-card">
+          <h3 class="lp-card-title">上傳原始研究檔案 (Excel / CSV)</h3>
+          <div id="dropZone" class="upload-zone" onclick="document.getElementById('fileInput').click()">
+            <div class="upload-icon">✦</div>
+            <div class="upload-headline">點擊選擇檔案，或將 Excel (.xlsx / .xls) / CSV 拖曳至此</div>
+            <div class="upload-hint">所有資料於本地端即時解析運算，支援多工作表切換與 UTF-8 / Big5 編碼</div>
+            <input type="file" id="fileInput" accept=".xlsx,.xls,.csv,.tsv" style="display:none" onchange="App.handleFileSelect(event)" />
+          </div>
+
+          <div id="sheetSelectorWrap" class="form-group" style="display:none; margin-top:14px;">
+            <label class="form-label">選擇 Excel 工作表 (Worksheet)</label>
+            <select id="sheetSelector" class="form-control" onchange="App.switchExcelSheet(this.value)"></select>
+          </div>
+        </div>
+
+        <div class="lp-card">
+          <h3 class="lp-card-title">缺失值處理與快速範例資料</h3>
+          <div class="form-group">
+            <label class="form-label">缺失值處理策略 (Missing Value Handling)</label>
+            <select id="missingStrategy" class="form-control" onchange="App.applyMissingStrategy(this.value)">
+              <option value="none">保留原始缺失，於各檢定自動排除缺失個案 (Available / Listwise — 與 SPSS 一致)</option>
+              <option value="drop_all">整筆刪除任何含缺失值之列 (Complete-Case Filter)</option>
+              <option value="impute_median">連續變數以「中位數」插補；類別變數以「眾數」插補</option>
+              <option value="impute_mean">連續變數以「平均數」插補；類別變數以「眾數」插補</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">內建臨床驗證資料集（一鍵體驗所有檢定）</label>
+            <div class="btn-group">
+              <button class="btn-lp btn-lp-primary" onclick="App.loadSample('clinical_master')">載入臨床腫瘤與存活綜合世代 (N=180)</button>
+              <button class="btn-lp" onclick="App.loadSample('skewed_cytokine')">載入敗血症偏態小樣本世代 (N=36)</button>
+              <button class="btn-lp" onclick="App.exportCurrentCSV()">下載當前清洗後 CSV</button>
+            </div>
+          </div>
+          <div id="dataSummaryKpis" class="kpi-grid" style="margin-top:14px; margin-bottom:0;"></div>
+        </div>
+      </div>
+
+      <div class="lp-card">
+        <div class="lp-card-title">
+          <span>欄位自動辨識與描述統計總表 (Variable Profiler &amp; Normality Check)</span>
+          <button class="btn-lp btn-sm" onclick="App.saveProfileToVault()">將描述統計表存入報告典藏室</button>
+        </div>
+        <div id="columnProfileTable" class="table-scroll"></div>
+      </div>
+
+      <div class="lp-card">
+        <div class="lp-card-title">
+          <span>原始資料預覽（前 15 筆）</span>
+          <span id="previewCaption" style="font-size:0.8rem; color:var(--lp-taupe); font-family:var(--font-sans);"></span>
+        </div>
+        <div id="rawPreviewTable" class="table-scroll"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 02: HYPOTHESIS MAP ==================== -->
+    <section id="tab-map" class="tab-panel">
+      <div class="section-header">
+        <div>
+          <div class="section-eyebrow">STEP 02 · PARAMETRIC ↔ NON-PARAMETRIC DECISION MAP</div>
+          <h2 class="section-title">檢定選擇地圖：有母數 ↔ 無母數智慧診斷與比較</h2>
+          <p class="section-desc">系統依常態性、Levene 變異數同質性、樣本數與細格期望值自動建議檢定方法，最終由研究者拍板決定並自動撰寫方法理由。</p>
+        </div>
+      </div>
+
+      <div class="scenario-grid" id="scenarioGrid">
+        <button class="scenario-btn active" data-sc="one_sample" onclick="App.selectScenario('one_sample')">
+          <div class="scenario-name">1. 單一樣本 vs 已知基準值</div>
+          <div class="scenario-pair">單一樣本 t 檢定 ↔ Wilcoxon 符號等級</div>
+        </button>
+        <button class="scenario-btn" data-sc="two_ind" onclick="App.selectScenario('two_ind')">
+          <div class="scenario-name">2. 兩組獨立樣本比較</div>
+          <div class="scenario-pair">Student / Welch t ↔ Mann-Whitney U</div>
+        </button>
+        <button class="scenario-btn" data-sc="two_paired" onclick="App.selectScenario('two_paired')">
+          <div class="scenario-name">3. 兩組配對樣本（前後測）</div>
+          <div class="scenario-pair">配對 t 檢定 ↔ Wilcoxon 符號等級</div>
+        </button>
+        <button class="scenario-btn" data-sc="multi_ind" onclick="App.selectScenario('multi_ind')">
+          <div class="scenario-name">4 &amp; 6. 三組以上獨立 + 事後比較</div>
+          <div class="scenario-pair">ANOVA / Tukey / Bonf ↔ Kruskal / Dunn</div>
+        </button>
+        <button class="scenario-btn" data-sc="rm_multi" onclick="App.selectScenario('rm_multi')">
+          <div class="scenario-name">5. 三組以上重複測量</div>
+          <div class="scenario-pair">重複測量 ANOVA ↔ Friedman 檢定</div>
+        </button>
+        <button class="scenario-btn" data-sc="corr_pair" onclick="App.selectScenario('corr_pair')">
+          <div class="scenario-name">7. 兩個連續變數關聯</div>
+          <div class="scenario-pair">Pearson r / 線性迴歸 ↔ Spearman ρ / Kendall τ</div>
+        </button>
+        <button class="scenario-btn" data-sc="cat_cross" onclick="App.selectScenario('cat_cross')">
+          <div class="scenario-name">8. 類別 × 類別列聯表</div>
+          <div class="scenario-pair">卡方檢定 (E≥5) ↔ Fisher 精確 / McNemar</div>
+        </button>
+      </div>
+
+      <div class="grid-sidebar">
+        <div class="lp-card">
+          <h3 class="lp-card-title">分析變數與檢定設定</h3>
+          <div id="mapControls"></div>
+          <button class="btn-lp btn-lp-primary" style="width:100%; margin-top:8px;" onclick="App.runMapAnalysis()">
+            執行統計檢定與繪圖
+          </button>
+        </div>
+
+        <div>
+          <div id="mapResultArea"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 03: MEDICAL BIOSTAT A ==================== -->
+    <section id="tab-medA" class="tab-panel">
+      <div class="section-header">
+        <div>
+          <div class="section-eyebrow">STEP 03 · SURVIVAL, COX REGRESSION &amp; MULTIVARIATE RESEARCH</div>
+          <h2 class="section-title">醫療生統 A：存活分析、Cox 迴歸與單變項 vs 多變項並排表</h2>
+          <p class="section-desc">涵蓋 Kaplan-Meier 存活曲線＋風險人數表、Cox 迴歸（Crude HR vs Adjusted HR 並排表＋森林圖）與偏相關/多元迴歸熱圖。</p>
+        </div>
+      </div>
+
+      <div class="subnav-bar">
+        <button class="subnav-pill active" data-sub="km" onclick="App.selectMedASub('km')">A1. Kaplan-Meier 存活曲線＋風險人數表</button>
+        <button class="subnav-pill" data-sub="cox" onclick="App.selectMedASub('cox')">A2. Cox 迴歸（單變項 vs 多變項並排表＋HR 森林圖）</button>
+        <button class="subnav-pill" data-sub="multicorr" onclick="App.selectMedASub('multicorr')">A3. 相關矩陣熱圖、偏相關與多元線性迴歸並排表</button>
+      </div>
+
+      <div class="grid-sidebar">
+        <div class="lp-card">
+          <h3 class="lp-card-title">模型變數與篩選設定</h3>
+          <div id="medAControls"></div>
+        </div>
+        <div id="medAResultArea"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 04: MEDICAL BIOSTAT B ==================== -->
+    <section id="tab-medB" class="tab-panel">
+      <div class="section-header">
+        <div>
+          <div class="section-eyebrow">STEP 04 · CLINICAL EPIDEMIOLOGY, DIAGNOSTICS &amp; TRIAL POWER</div>
+          <h2 class="section-title">醫療生統 B：臨床論文常見三大進階模組</h2>
+          <p class="section-desc">完整實作 2×2 表風險指標 (RR/OR/RD/NNT)、診斷檢測評估 (ROC/AUC/Youden 切點) 與樣本數/檢定力估算器。</p>
+        </div>
+      </div>
+
+      <div class="subnav-bar">
+        <button class="subnav-pill active" data-subB="risk2x2" onclick="App.selectMedBSub('risk2x2')">B1. 2×2 表風險指標 (RR / OR / 風險差 / NNT)</button>
+        <button class="subnav-pill" data-subB="roc" onclick="App.selectMedBSub('roc')">B2. 診斷檢測評估 (ROC / AUC / Youden 切點)</button>
+        <button class="subnav-pill" data-subB="power" onclick="App.selectMedBSub('power')">B3. 樣本數與檢定力計算器 (Sample Size &amp; Power)</button>
+      </div>
+
+      <div class="grid-sidebar">
+        <div class="lp-card">
+          <h3 class="lp-card-title">模組參數設定</h3>
+          <div id="medBControls"></div>
+        </div>
+        <div id="medBResultArea"></div>
+      </div>
+    </section>
+
+    <!-- ==================== SHARED CHART CUSTOMIZATION STUDIO ==================== -->
+    <section id="chartStudioMount" style="display:none; margin-top: 10px;">
+      <div class="lp-card">
+        <div class="lp-card-title">
+          <span>圖表客製化工作室 (Seaborn &amp; Publication Graphics Studio)</span>
+          <div class="btn-group no-print">
+            <button class="btn-lp btn-sm" onclick="App.downloadActiveChart('svg')">下載向量 SVG</button>
+            <button class="btn-lp btn-sm btn-lp-dark" onclick="App.downloadActiveChart('png')">下載可投稿 PNG (300 DPI)</button>
+            <button id="btnPythonSeaborn" class="btn-lp btn-sm" style="display:none;" onclick="App.renderWithPythonSeaborn()">Python Seaborn 原生引擎渲染</button>
+            <button class="btn-lp btn-sm btn-lp-primary" onclick="App.saveActiveAnalysisToVault()">✦ 存入報告典藏室</button>
+          </div>
+        </div>
+
+        <div class="grid-chart-studio">
+          <div>
+            <div id="chartCanvasBox" class="chart-stage"></div>
+            <div id="pythonSeabornBadge" style="display:none; text-align:center; font-size:0.76rem; color:var(--lp-sage); margin-top:6px;">
+              ✓ 已由本地 Python Seaborn + Matplotlib 300-DPI 原生渲染
+            </div>
+          </div>
+
+          <div class="studio-panel no-print">
+            <div class="studio-section-title">1. 圖表標題與座標軸文字</div>
+            <div class="form-group">
+              <label class="form-label">主標題 (Title)</label>
+              <input type="text" id="stTitle" class="form-control" oninput="App.updateChartStyle()" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">副標題 (Subtitle)</label>
+              <input type="text" id="stSubtitle" class="form-control" oninput="App.updateChartStyle()" />
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label class="form-label">X 軸標籤</label>
+                <input type="text" id="stXLabel" class="form-control" oninput="App.updateChartStyle()" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Y 軸標籤</label>
+                <input type="text" id="stYLabel" class="form-control" oninput="App.updateChartStyle()" />
+              </div>
+            </div>
+
+            <div class="studio-section-title">2. 字型、字級與文字顏色</div>
+            <div class="form-group">
+              <label class="form-label">字型家族 (Font Family)</label>
+              <select id="stFontFamily" class="form-control" onchange="App.updateChartStyle()">
+                <option value="'Plus Jakarta Sans', 'Noto Sans TC', Arial, sans-serif">Plus Jakarta Sans / 思源黑體 (現代期刊)</option>
+                <option value="'Cormorant Garamond', 'Noto Serif TC', Georgia, serif">Cormorant Garamond / 思源宋體 (Loro Piana 典雅襯線)</option>
+                <option value="Arial, 'Microsoft JhengHei', sans-serif">Arial / 微軟正黑體 (SPSS / SCI 投稿標準)</option>
+                <option value="'Times New Roman', 'Noto Serif TC', serif">Times New Roman (傳統醫學期刊)</option>
+              </select>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label class="form-label">主標題字級 (<span id="lblTitleSz">18</span>px)</label>
+                <input type="range" id="stTitleSize" min="12" max="28" value="18" oninput="App.updateChartStyle()" style="width:100%; accent-color:var(--lp-kummel);" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">軸標題字級 (<span id="lblAxisSz">13</span>px)</label>
+                <input type="range" id="stLabelSize" min="9" max="20" value="13" oninput="App.updateChartStyle()" style="width:100%; accent-color:var(--lp-kummel);" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label class="form-label">刻度字級 (<span id="lblTickSz">11</span>px)</label>
+                <input type="range" id="stTickSize" min="8" max="17" value="11" oninput="App.updateChartStyle()" style="width:100%; accent-color:var(--lp-kummel);" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">圖例字級 (<span id="lblLegSz">11</span>px)</label>
+                <input type="range" id="stLegendSize" min="8" max="16" value="11" oninput="App.updateChartStyle()" style="width:100%; accent-color:var(--lp-kummel);" />
+              </div>
+            </div>
+
+            <div class="studio-section-title">3. 期刊配色、個別色票與框線風格</div>
+            <div class="form-group">
+              <label class="form-label">主題配色盤 (Color Palette)</label>
+              <select id="stPalette" class="form-control" onchange="App.onPaletteChange(this.value)">
+                <option value="loro_piana">Loro Piana 羊絨奢華 (Vicuña &amp; Sage)</option>
+                <option value="spss_classic">IBM SPSS 經典藍紅綠</option>
+                <option value="nature_npg">Nature (NPG 期刊配色)</option>
+                <option value="nejm">NEJM 新英格蘭醫學期刊</option>
+                <option value="lancet">The Lancet 刺胳針</option>
+                <option value="jama">JAMA 美國醫學會雜誌</option>
+                <option value="monochrome">極簡黑白印刷 (Monochrome)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">自訂各組顏色 / 文字色 / 底色</label>
+              <div class="color-swatches" id="customColorSwatches"></div>
+              <div style="display:flex; gap:14px; margin-top:8px; align-items:center; font-size:0.78rem;">
+                <label style="display:flex; align-items:center; gap:5px;">文字色 <input type="color" id="stTextColor" value="#231F1D" class="color-swatch-input" oninput="App.updateChartStyle()" /></label>
+                <label style="display:flex; align-items:center; gap:5px;">畫布底 <input type="color" id="stBgColor" value="#FFFFFF" class="color-swatch-input" oninput="App.updateChartStyle()" /></label>
+                <label style="display:flex; align-items:center; gap:5px;">圖區底 <input type="color" id="stPlotBgColor" value="#FAF7F2" class="color-swatch-input" oninput="App.updateChartStyle()" /></label>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">圖表外框風格 (Frame Style)</label>
+              <select id="stFrameStyle" class="form-control" onchange="App.updateChartStyle()">
+                <option value="loro">Loro Piana 溫潤細框 (Quiet Luxury)</option>
+                <option value="seaborn_despine">Seaborn 去上右框線 (Academic Despine)</option>
+                <option value="spss_box">IBM SPSS 經典灰底黑框 (SPSS Classic)</option>
+              </select>
+            </div>
+
+            <div class="studio-section-title">4. 座標軸範圍、刻度間距與線條粗細</div>
+            <div class="form-row-3">
+              <div class="form-group">
+                <label class="form-label">X 最小值</label>
+                <input type="number" step="any" id="stXMin" class="form-control" placeholder="自動" oninput="App.updateChartStyle()" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">X 最大值</label>
+                <input type="number" step="any" id="stXMax" class="form-control" placeholder="自動" oninput="App.updateChartStyle()" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">X 刻度距</label>
+                <input type="number" step="any" id="stXStep" class="form-control" placeholder="自動" oninput="App.updateChartStyle()" />
+              </div>
+            </div>
+            <div class="form-row-3">
+              <div class="form-group">
+                <label class="form-label">Y 最小值</label>
+                <input type="number" step="any" id="stYMin" class="form-control" placeholder="自動" oninput="App.updateChartStyle()" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Y 最大值</label>
+                <input type="number" step="any" id="stYMax" class="form-control" placeholder="自動" oninput="App.updateChartStyle()" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Y 刻度距</label>
+                <input type="number" step="any" id="stYStep" class="form-control" placeholder="自動" oninput="App.updateChartStyle()" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label class="form-label">線條粗細 (<span id="lblLineW">2.2</span>)</label>
+                <input type="range" id="stLineWidth" min="1" max="4.5" step="0.2" value="2.2" oninput="App.updateChartStyle()" style="width:100%; accent-color:var(--lp-kummel);" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">資料點大小 (<span id="lblPtSz">4.2</span>)</label>
+                <input type="range" id="stPointSize" min="2" max="8" step="0.4" value="4.2" oninput="App.updateChartStyle()" style="width:100%; accent-color:var(--lp-kummel);" />
+              </div>
+            </div>
+            <div style="display:flex; gap:16px; font-size:0.82rem; margin-bottom:10px;">
+              <label class="checkbox-item"><input type="checkbox" id="stShowGrid" checked onchange="App.updateChartStyle()" /> 顯示輔助格線</label>
+              <label class="checkbox-item"><input type="checkbox" id="stShowStats" checked onchange="App.updateChartStyle()" /> 顯示統計檢定標註框</label>
+            </div>
+            <button class="btn-lp btn-sm" style="width:100%;" onclick="App.resetChartStyle()">重設圖表外觀為預設值</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 05: REPORT VAULT ==================== -->
+    <section id="tab-vault" class="tab-panel">
+      <div class="section-header">
+        <div>
+          <div class="section-eyebrow">STEP 05 · RESEARCH REPORT VAULT &amp; DOSSIER ARCHIVE</div>
+          <h2 class="section-title">報告典藏室：直接存取、檢視與匯出分析報告</h2>
+          <p class="section-desc">所有儲存的分析結果、統計方法理由、並排表與客製化圖表皆自動保存在本地典藏室（重新整理網頁亦不會遺失），支援一鍵匯出 Word、PDF 與獨立 HTML 報告。</p>
+        </div>
+        <div class="btn-group">
+          <button class="btn-lp btn-lp-primary" onclick="App.exportMasterDossier('word')">匯出全部為 Word 報告 (.doc)</button>
+          <button class="btn-lp btn-lp-dark" onclick="App.exportMasterDossier('pdf')">列印 / 另存 PDF 報告</button>
+          <button class="btn-lp" onclick="App.exportMasterDossier('html')">下載可攜式 HTML 總報告</button>
+          <button class="btn-lp" onclick="App.clearVault()">清空典藏室</button>
+        </div>
+      </div>
+
+      <div id="vaultEmptyState" class="lp-card" style="text-align:center; padding:48px 24px;">
+        <div style="font-family:var(--font-serif); font-size:1.5rem; color:var(--lp-espresso); margin-bottom:8px;">典藏室尚無已儲存的分析報告</div>
+        <p style="color:var(--lp-taupe); font-size:0.9rem; max-width:520px; margin:0 auto 18px;">
+          請於「01 資料工坊」、「02 檢定地圖」、「03 醫療生統 A」或「04 醫療生統 B」完成任一分析後，點擊「✦ 存入報告典藏室」，即可在此永久存取、編輯備註並匯出完整報告。
+        </p>
+        <button class="btn-lp btn-lp-primary" onclick="App.switchTab('map')">前往執行第一項統計分析</button>
+      </div>
+
+      <div id="vaultCardsContainer" class="vault-list"></div>
+
+      <!-- Detailed Single Report Reader Modal / Drawer -->
+      <div id="vaultReaderCard" class="lp-card" style="display:none; margin-top:24px;">
+        <div class="lp-card-title">
+          <span id="readerTitle">報告詳情預覽</span>
+          <div class="btn-group">
+            <button class="btn-lp btn-sm btn-lp-primary" onclick="App.exportSingleVaultItem('word')">下載此篇 Word (.doc)</button>
+            <button class="btn-lp btn-sm" onclick="App.exportSingleVaultItem('html')">下載此篇 HTML</button>
+            <button class="btn-lp btn-sm" onclick="document.getElementById('vaultReaderCard').style.display='none'">關閉預覽</button>
+          </div>
+        </div>
+        <div id="readerBody"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="lpToast" class="lp-toast"></div>
+
+  <script src="stats-engine.js"></script>
+  <script src="sample-data.js"></script>
+  <script src="chart-studio.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
