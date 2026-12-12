@@ -36,10 +36,40 @@ const App = (() => {
 
   /* -------------------- Initialization -------------------- */
   function init() {
+    const savedTheme = localStorage.getItem('atelier_theme') || 'cashmere';
+    applyTheme(savedTheme, false);
     loadVaultFromStorage();
     setupDragAndDrop();
     checkPythonBackend();
     loadSample('clinical_master', true);
+  }
+
+  function applyTheme(theme, redraw = true) {
+    state.theme = theme;
+    if (theme === 'nocturne') {
+      document.documentElement.setAttribute('data-theme', 'nocturne');
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    const btn = document.getElementById('themeToggleBtn');
+    if (btn) {
+      btn.textContent = theme === 'nocturne' ? '✦ 駝絨暖石' : '✦ 胡桃夜色';
+    }
+    localStorage.setItem('atelier_theme', theme);
+    if (redraw && state.activeAnalysis) {
+      const isNoc = theme === 'nocturne';
+      state.chartCustomCfg.bgColor = isNoc ? '#26201C' : '#F3ECE1';
+      state.chartCustomCfg.plotBgColor = isNoc ? '#1E1916' : '#EAE0D0';
+      state.chartCustomCfg.textColor = isNoc ? '#EFE6D8' : '#211B18';
+      document.getElementById('stBgColor').value = state.chartCustomCfg.bgColor;
+      document.getElementById('stPlotBgColor').value = state.chartCustomCfg.plotBgColor;
+      document.getElementById('stTextColor').value = state.chartCustomCfg.textColor;
+      drawActiveChart();
+    }
+  }
+
+  function toggleTheme() {
+    applyTheme(state.theme === 'nocturne' ? 'cashmere' : 'nocturne', true);
   }
 
   async function checkPythonBackend() {
@@ -1791,7 +1821,11 @@ const App = (() => {
   /* -------------------- CHART CUSTOMIZER STUDIO -------------------- */
   function mountActiveChart(analysisObj) {
     state.activeAnalysis = analysisObj;
-    const def = { ...ChartStudio.defaultConfig(), ...(analysisObj.chartSpec?.defaults || {}) };
+    const isNoc = state.theme === 'nocturne';
+    const themeOver = isNoc
+      ? { bgColor: '#26201C', plotBgColor: '#1E1916', textColor: '#EFE6D8' }
+      : { bgColor: '#F3ECE1', plotBgColor: '#EAE0D0', textColor: '#211B18' };
+    const def = { ...ChartStudio.defaultConfig(), ...themeOver, ...(analysisObj.chartSpec?.defaults || {}) };
     state.chartCustomCfg = { ...def, customColors: [] };
 
     // Sync UI inputs
@@ -1801,6 +1835,9 @@ const App = (() => {
     document.getElementById('stYLabel').value = def.yLabel || '';
     document.getElementById('stPalette').value = def.paletteKey || 'loro_piana';
     document.getElementById('stFrameStyle').value = def.frameStyle || 'loro';
+    document.getElementById('stTextColor').value = def.textColor;
+    document.getElementById('stBgColor').value = def.bgColor;
+    document.getElementById('stPlotBgColor').value = def.plotBgColor;
     document.getElementById('stXMin').value = '';
     document.getElementById('stXMax').value = '';
     document.getElementById('stXStep').value = '';
@@ -2172,6 +2209,7 @@ const App = (() => {
   window.addEventListener('DOMContentLoaded', init);
 
   return {
+    toggleTheme,
     switchTab,
     handleFileSelect,
     switchExcelSheet,
