@@ -49,9 +49,9 @@ const ChartStudio = (() => {
       labelSize: 13,
       tickSize: 11,
       legendSize: 11,
-      textColor: '#231F1D',
-      bgColor: '#FFFFFF',
-      plotBgColor: '#FAF7F2',
+      textColor: '#211B18',
+      bgColor: '#F3ECE1',
+      plotBgColor: '#EAE0D0',
       frameStyle: 'loro', // 'loro' | 'seaborn_despine' | 'spss_box'
       paletteKey: 'loro_piana',
       customColors: [],
@@ -194,7 +194,7 @@ const ChartStudio = (() => {
     const bx = align.includes('left') ? box.left + 12 : box.left + box.w - bw - 12;
     const by = align.includes('bottom') ? box.top + box.h - bh - 12 : box.top + 12;
 
-    svgParts.push(`<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="2" fill="#FFFFFF" fill-opacity="0.94" stroke="#B8ADA0" stroke-width="0.9"/>`);
+    svgParts.push(`<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="2" fill="${esc(cfg.bgColor)}" fill-opacity="0.94" stroke="#B8ADA0" stroke-width="0.9"/>`);
     lines.forEach((ln, idx) => {
       svgParts.push(`<text x="${bx + 10}" y="${by + 14 + idx * lineH}" fill="${esc(cfg.textColor)}" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.legendSize}" font-weight="${idx === 0 ? '600' : '400'}">${esc(ln)}</text>`);
     });
@@ -495,7 +495,7 @@ const ChartStudio = (() => {
     // Right-side SPSS-style Legend (Line + censored mark)
     const lx = box.left + box.w + 16, ly = box.top + 4;
     const legH = curves.length * 38 + 26;
-    svgParts.push(`<rect x="${lx}" y="${ly}" width="${W - lx - 12}" height="${legH}" fill="#FFFFFF" stroke="#B8ADA0" stroke-width="0.9"/>`);
+    svgParts.push(`<rect x="${lx}" y="${ly}" width="${W - lx - 12}" height="${legH}" fill="${esc(cfg.bgColor)}" stroke="#B8ADA0" stroke-width="0.9"/>`);
     svgParts.push(`<text x="${lx + 10}" y="${ly + 17}" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.legendSize}" font-weight="700" fill="${esc(cfg.textColor)}">${esc(cfg.legendTitle || 'Survival Groups')}</text>`);
 
     curves.forEach((c, idx) => {
