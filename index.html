@@ -24,10 +24,10 @@
         <div class="brand-meta">MILANO · BIOSTATISTICA MMXXVI</div>
         <div class="brand-center">
           <div class="brand-crest" aria-hidden="true">
-            <svg width="26" height="18" viewBox="0 0 26 18" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M13 1L24 9L13 17L2 9L13 1Z" stroke="#8C5035" stroke-width="1.1"/>
-              <path d="M13 4.5L19.5 9L13 13.5L6.5 9L13 4.5Z" stroke="#B48461" stroke-width="0.9"/>
-              <circle cx="13" cy="9" r="1.3" fill="#8C5035"/>
+            <svg width="28" height="20" viewBox="0 0 28 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M14 1.5L26 10L14 18.5L2 10L14 1.5Z" stroke="#C49066" stroke-width="1.15"/>
+              <path d="M14 5.2L20.8 10L14 14.8L7.2 10L14 5.2Z" stroke="#E5B78E" stroke-width="0.9"/>
+              <circle cx="14" cy="10" r="1.4" fill="#E5B78E"/>
             </svg>
           </div>
           <h1 class="brand-title">ATELIER BIOSTATISTICA</h1>
@@ -35,7 +35,10 @@
         </div>
         <div class="brand-actions">
           <span id="backendStatus" class="engine-indicator" title="靜態瀏覽器引擎與本地 Python Seaborn 雙模支援">Vector Studio</span>
-          <button class="btn-lp btn-sm btn-vault-trigger" onclick="App.switchTab('vault')">
+          <button id="themeToggleBtn" class="btn-header-pill" onclick="App.toggleTheme()" title="切換駝絨暖石與深焙胡桃夜色氛圍">
+            ✦ 胡桃夜色
+          </button>
+          <button class="btn-header-pill" onclick="App.switchTab('vault')">
             <span>典藏</span> <span id="vaultCountBadge" class="vault-badge">0</span>
           </button>
         </div>
@@ -346,9 +349,9 @@
               <label class="form-label">自訂各組顏色 / 文字色 / 底色</label>
               <div class="color-swatches" id="customColorSwatches"></div>
               <div style="display:flex; gap:14px; margin-top:8px; align-items:center; font-size:0.78rem;">
-                <label style="display:flex; align-items:center; gap:5px;">文字色 <input type="color" id="stTextColor" value="#231F1D" class="color-swatch-input" oninput="App.updateChartStyle()" /></label>
-                <label style="display:flex; align-items:center; gap:5px;">畫布底 <input type="color" id="stBgColor" value="#FFFFFF" class="color-swatch-input" oninput="App.updateChartStyle()" /></label>
-                <label style="display:flex; align-items:center; gap:5px;">圖區底 <input type="color" id="stPlotBgColor" value="#FAF7F2" class="color-swatch-input" oninput="App.updateChartStyle()" /></label>
+                <label style="display:flex; align-items:center; gap:5px;">文字色 <input type="color" id="stTextColor" value="#211B18" class="color-swatch-input" oninput="App.updateChartStyle()" /></label>
+                <label style="display:flex; align-items:center; gap:5px;">畫布底 <input type="color" id="stBgColor" value="#F3ECE1" class="color-swatch-input" oninput="App.updateChartStyle()" /></label>
+                <label style="display:flex; align-items:center; gap:5px;">圖區底 <input type="color" id="stPlotBgColor" value="#EAE0D0" class="color-swatch-input" oninput="App.updateChartStyle()" /></label>
               </div>
             </div>
             <div class="form-group">
