@@ -1472,12 +1472,28 @@ const App = (() => {
     toast('已重設全部篩選條件、衍生分組與極端值排除設定');
   }
 
+  function getCompleteRowCount() {
+    if (!state.rows.length) return 0;
+    const cols = Object.keys(state.rows[0]).filter(k => k !== '__rowId');
+    return state.rows.filter(r => cols.every(c => r[c] !== '' && r[c] !== null && r[c] !== undefined)).length;
+  }
+
   function updateRibbon() {
     document.getElementById('ribbonDatasetName').textContent = state.datasetName || '未載入';
-    const isFiltered = state.rows.length !== state.rawRows.length;
-    document.getElementById('ribbonRowCount').textContent = isFiltered
-      ? `${state.rows.length}（原 ${state.rawRows.length}，已篩選）`
-      : state.rows.length;
+    const validN = getCompleteRowCount();
+    const curN = state.rows.length;
+    const rawN = state.rawRows.length;
+    if (!rawN) {
+      document.getElementById('ribbonRowCount').textContent = '0';
+    } else if (state.missingStrategy === 'drop_all') {
+      document.getElementById('ribbonRowCount').textContent = `${validN}（已刪除 ${rawN - validN} 筆含缺失/篩選列，原 ${rawN} 筆）`;
+    } else if (validN < curN) {
+      document.getElementById('ribbonRowCount').textContent = `${validN}（扣除 ${curN - validN} 筆缺失，原 ${rawN} 筆）`;
+    } else if (curN !== rawN) {
+      document.getElementById('ribbonRowCount').textContent = `${validN}（原 ${rawN} 筆，已篩選）`;
+    } else {
+      document.getElementById('ribbonRowCount').textContent = String(validN);
+    }
     document.getElementById('ribbonColCount').textContent = state.columns.length;
     const modeMap = {
       none: '各檢定自動排除缺失 (Listwise)',
@@ -1573,9 +1589,22 @@ const App = (() => {
     const catCount = state.columns.filter(c => c.type !== 'numeric').length;
     const totalMissing = state.columns.reduce((acc, c) => acc + c.missing, 0);
     const totalOutliers = state.columns.reduce((acc, c) => acc + (c.outlierInfo ? c.outlierInfo.count : 0), 0);
+    const completeValidN = getCompleteRowCount();
+    const rowsWithMissing = state.rows.length - completeValidN;
+
+    let validSub = '全數為完整無缺失列';
+    if (state.missingStrategy === 'drop_all') {
+      validSub = `原 ${state.rawRows.length} 筆（已刪除 ${state.missingReport?.droppedRows || 0} 筆缺失列）`;
+    } else if (rowsWithMissing > 0) {
+      validSub = `原 ${state.rawRows.length} 筆（扣除 ${rowsWithMissing} 筆含缺失列）`;
+    } else if (state.missingReport?.imputedCount > 0) {
+      validSub = `原 ${state.rawRows.length} 筆（已插補 ${state.missingReport.imputedCount} 格）`;
+    } else if (state.rows.length !== state.rawRows.length) {
+      validSub = `原 ${state.rawRows.length} 筆（已篩選/排除極端值）`;
+    }
 
     document.getElementById('dataSummaryKpis').innerHTML = `
-      <div class="kpi-tile"><div class="kpi-label">有效總筆數</div><div class="kpi-value">${state.rows.length}</div><div class="kpi-sub">${state.rows.length !== state.rawRows.length ? `原 ${state.rawRows.length} 筆（已處理/篩選）` : '獨立觀測列'}</div></div>
+      <div class="kpi-tile"><div class="kpi-label">有效總筆數（扣除缺失值）</div><div class="kpi-value">${completeValidN}</div><div class="kpi-sub">${validSub}</div></div>
       <div class="kpi-tile"><div class="kpi-label">連續 / 類別欄位</div><div class="kpi-value">${numCount} / ${catCount}</div><div class="kpi-sub">自動辨識＋可微調</div></div>
       <div class="kpi-tile"><div class="kpi-label">總缺失格數</div><div class="kpi-value">${totalMissing}</div><div class="kpi-sub">${state.missingReport?.imputedCount ? `已插補 ${state.missingReport.imputedCount} 格` : '可於上方切換策略'}</div></div>
       <div class="kpi-tile"><div class="kpi-label">離群值偵測 (1.5×IQR)</div><div class="kpi-value" style="${totalOutliers > 0 ? 'color:var(--lp-burgundy);' : ''}">${totalOutliers}</div><div class="kpi-sub">${state.outlierExcludedCols.size > 0 ? `已排除 ${state.outlierExcludedCols.size} 欄極端值` : '可於下表一鍵排除'}</div></div>
