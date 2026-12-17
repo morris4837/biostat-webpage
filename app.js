@@ -180,6 +180,7 @@ const App = (() => {
     activeChartPreset: 'loro_piana',
     backendOnline: false,
     vault: [],
+    selectedVaultIds: new Set(),
     activeVaultReaderId: null
   };
 
@@ -3227,28 +3228,79 @@ const App = (() => {
       rationaleHtml: item.rationaleHtml || '',
       tablesHtml: item.tablesHtml || '',
       interpretation: item.interpretation || '',
+      interpretationEn: item.interpretationEn || '',
       chartSvg: item.chartSvg || '',
       pythonPngUrl: item.pythonPngUrl || null
     };
     state.vault.unshift(entry);
     saveVaultToStorage();
-    toast('✦ 已存入「報告典藏室」！可隨時前往檢視或匯出 Word / PDF');
+    toast('✦ 已存入「報告典藏室」！可隨時前往檢視或自訂批次匯出 Word / PDF / ZIP');
+  }
+
+  function updateVaultBatchBar() {
+    const bar = document.getElementById('vaultBatchBar');
+    if (!bar) return;
+    if (!state.vault.length) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = 'flex';
+    // Keep only IDs that still exist in vault
+    const validIds = new Set(state.vault.map(v => v.id));
+    state.selectedVaultIds.forEach(id => { if (!validIds.has(id)) state.selectedVaultIds.delete(id); });
+
+    const selCountEl = document.getElementById('vaultSelectedCount');
+    const totCountEl = document.getElementById('vaultTotalCount');
+    if (selCountEl) selCountEl.textContent = state.selectedVaultIds.size;
+    if (totCountEl) totCountEl.textContent = state.vault.length;
+  }
+
+  function toggleVaultSelection(id, isChecked) {
+    if (isChecked) state.selectedVaultIds.add(id);
+    else state.selectedVaultIds.delete(id);
+    const card = document.querySelector(`.vault-item[data-vault-id="${id}"]`);
+    if (card) card.classList.toggle('selected', isChecked);
+    updateVaultBatchBar();
+  }
+
+  function selectAllVault() {
+    state.vault.forEach(v => state.selectedVaultIds.add(v.id));
+    renderVault();
+    toast(`已全選全部 ${state.vault.length} 筆典藏報告`);
+  }
+
+  function deselectAllVault() {
+    state.selectedVaultIds.clear();
+    renderVault();
+    toast('已取消全選');
   }
 
   function renderVault() {
     const emptyEl = document.getElementById('vaultEmptyState');
     const listEl = document.getElementById('vaultCardsContainer');
     if (!state.vault.length) {
+      state.selectedVaultIds.clear();
       emptyEl.style.display = 'block';
       listEl.innerHTML = '';
       document.getElementById('vaultReaderCard').style.display = 'none';
+      updateVaultBatchBar();
       return;
     }
     emptyEl.style.display = 'none';
-    listEl.innerHTML = state.vault.map((v, idx) => `
-      <div class="vault-item">
+    updateVaultBatchBar();
+    listEl.innerHTML = state.vault.map((v, idx) => {
+      const isChecked = state.selectedVaultIds.has(v.id);
+      return `
+      <div class="vault-item ${isChecked ? 'selected' : ''}" data-vault-id="${esc(v.id)}">
         <div>
-          <div class="vault-meta">#${state.vault.length - idx} · ${esc(v.timestamp)} · ${esc(v.datasetName)}</div>
+          <div class="vault-item-top">
+            <label class="vault-select-check">
+              <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="App.toggleVaultSelection('${esc(v.id)}', this.checked)" />
+              <span>選取匯出</span>
+            </label>
+            <div class="vault-meta">#${state.vault.length - idx} · ${esc(v.timestamp)}</div>
+          </div>
+          <div class="vault-meta" style="margin-bottom:4px;">資料集：${esc(v.datasetName)}</div>
           <h3 class="vault-item-title">${esc(v.moduleTitle)}</h3>
           <div style="font-size:0.8rem; color:var(--lp-taupe); margin-bottom:6px;">${esc(v.subtitle)}</div>
           ${v.chartSvg ? `<div class="vault-thumb">${v.pythonPngUrl ? `<img src="${v.pythonPngUrl}" />` : v.chartSvg}</div>` : ''}
@@ -3257,11 +3309,12 @@ const App = (() => {
         </div>
         <div class="btn-group" style="margin-top:12px;">
           <button class="btn-lp btn-sm btn-lp-primary" onclick="App.openVaultReader('${v.id}')">展開完整報告</button>
-          <button class="btn-lp btn-sm" onclick="App.exportItemById('${v.id}', 'word')">匯出 Word</button>
+          <button class="btn-lp btn-sm" onclick="App.exportItemById('${v.id}', 'docx')">單筆 Word</button>
+          <button class="btn-lp btn-sm" onclick="App.exportItemById('${v.id}', 'pdf')">單筆 PDF</button>
           <button class="btn-lp btn-sm" onclick="App.deleteVaultItem('${v.id}')">移除</button>
         </div>
-      </div>
-    `).join('');
+      </div>`;
+    }).join('');
   }
 
   function updateVaultNote(id, val) {
@@ -3293,6 +3346,7 @@ const App = (() => {
 
   function deleteVaultItem(id) {
     state.vault = state.vault.filter(v => v.id !== id);
+    state.selectedVaultIds.delete(id);
     saveVaultToStorage();
     renderVault();
     toast('已自典藏室移除該筆報告');
@@ -3302,66 +3356,25 @@ const App = (() => {
     if (!state.vault.length) return;
     if (!confirm('確定要清空報告典藏室中的所有報告嗎？')) return;
     state.vault = [];
+    state.selectedVaultIds.clear();
     saveVaultToStorage();
     renderVault();
     toast('已清空報告典藏室');
   }
 
+  function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
   async function buildExportDocumentHTML(items, forWord = false) {
-    const sections = [];
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      let imgTag = '';
-      if (it.pythonPngUrl) {
-        imgTag = `<div style="text-align:center; margin:14px 0;"><img src="${it.pythonPngUrl}" style="max-width:620px; width:100%; height:auto;" /></div>`;
-      } else if (it.chartSvg) {
-        if (forWord) {
-          const pngUrl = await ChartStudio.svgToPngDataUrl(it.chartSvg, 2.5);
-          imgTag = `<div style="text-align:center; margin:14px 0;"><img src="${pngUrl}" width="600" style="max-width:600px; height:auto;" /></div>`;
-        } else {
-          imgTag = `<div style="text-align:center; margin:14px 0;">${it.chartSvg}</div>`;
-        }
-      }
-
-      sections.push(`
-        <div style="margin-bottom:36px; page-break-inside:avoid; border-bottom:1px solid #DCD1C1; padding-bottom:24px;">
-          <div style="font-size:11px; letter-spacing:2px; color:#8C5035; text-transform:uppercase;">SECTION ${String(i + 1).padStart(2, '0')} · ${esc(it.timestamp)}</div>
-          <h2 style="font-family:'Cormorant Garamond','Noto Serif TC',Georgia,serif; font-size:22px; color:#231F1D; margin:4px 0 6px;">${esc(it.moduleTitle)}</h2>
-          <div style="font-size:13px; color:#6E635B; margin-bottom:12px;">資料集：${esc(it.datasetName)} — ${esc(it.subtitle)}</div>
-          ${imgTag}
-          <div>${it.tablesHtml}</div>
-          <div style="background:#F3EDE3; border-left:3px solid #8C5035; padding:12px 16px; margin-top:12px;">
-            <strong>統計結論與臨床解讀：</strong> ${esc(it.interpretation)}
-          </div>
-        </div>
-      `);
-    }
-
-    return `<!DOCTYPE html>
-      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" lang="zh-Hant">
-      <head>
-        <meta charset="UTF-8" />
-        <title>ATELIER BIOSTATISTICA — 生物統計分析典藏報告</title>
-        <style>
-          body { font-family: 'Microsoft JhengHei', 'Noto Sans TC', Arial, sans-serif; color: #231F1D; background: #FAF7F2; max-width: 960px; margin: 0 auto; padding: 36px; line-height: 1.6; }
-          h1 { font-family: 'Georgia', 'Noto Serif TC', serif; text-align: center; letter-spacing: 3px; color: #231F1D; border-bottom: 2px solid #8C5035; padding-bottom: 14px; }
-          table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 12.5px; background: #FFFFFF; }
-          th { background: #F3EDE3; color: #231F1D; padding: 8px 10px; border-top: 1.5px solid #231F1D; border-bottom: 1px solid #231F1D; text-align: left; }
-          td { padding: 7px 10px; border-bottom: 1px solid #EAE1D3; }
-          .num-right { text-align: right; }
-          .sig-val { color: #8C5035; font-weight: bold; }
-          .lp-card-title { font-size: 16px; font-weight: bold; margin: 10px 0 6px; color: #8C5035; }
-          .advisor-box { background: #F3EDE3; border-left: 3px solid #8C5035; padding: 10px 14px; margin: 10px 0; }
-          .badge { font-weight: bold; color: #8C5035; }
-          @media print { body { background: #FFFFFF; padding: 12px; } }
-        </style>
-      </head>
-      <body>
-        <h1>ATELIER BIOSTATISTICA<br/><span style="font-size:14px; font-weight:normal; color:#6E635B; letter-spacing:2px;">CLINICAL BIOSTATISTICS &amp; RESEARCH DOSSIER</span></h1>
-        <p style="text-align:center; color:#6E635B; font-size:12.5px; margin-bottom:32px;">匯出時間：${new Date().toLocaleString('zh-TW', { hour12: false })} · 共收錄 ${items.length} 項統計分析</p>
-        ${sections.join('\n')}
-      </body>
-      </html>`;
+    return ExportEngine.buildPrintableHTML(items, { forWordLegacy: forWord });
   }
 
   async function exportItems(items, mode, filenameBase) {
@@ -3369,38 +3382,50 @@ const App = (() => {
       toast('目前無可匯出的報告項目，請先將分析存入報告典藏室');
       return;
     }
-    if (mode === 'word') {
-      const html = await buildExportDocumentHTML(items, true);
-      const blob = new Blob(['\uFEFF' + html], { type: 'application/msword;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${filenameBase}.doc`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 3000);
-      toast('已匯出 Word 分析報告 (.doc)');
-    } else if (mode === 'html') {
-      const html = await buildExportDocumentHTML(items, false);
-      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${filenameBase}.html`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 3000);
-      toast('已下載可攜式 HTML 完整報告');
-    } else if (mode === 'pdf') {
-      const html = await buildExportDocumentHTML(items, false);
-      const win = window.open('', '_blank');
-      if (win) {
-        win.document.open();
-        win.document.write(html);
-        win.document.close();
-        setTimeout(() => { win.focus(); win.print(); }, 600);
-      } else {
-        window.print();
+    try {
+      if (mode === 'docx' || mode === 'word') {
+        toast(`正在整合產生 Word (.docx) 報告（共 ${items.length} 篇）…`);
+        const blob = await ExportEngine.buildDocxBlob(items);
+        triggerBlobDownload(blob, `${filenameBase}.docx`);
+        toast(`✓ 已匯出 Word 報告（${items.length} 篇整合為 ${filenameBase}.docx）`);
+      } else if (mode === 'zip') {
+        toast(`正在打包 ${items.length} 篇獨立報告為 ZIP 壓縮包…`);
+        const blob = await ExportEngine.buildZipBundleBlob(items);
+        triggerBlobDownload(blob, `${filenameBase}.zip`);
+        toast(`✓ 已打包下載 ZIP（內含 ${items.length} 篇獨立 Word .docx、HTML 與圖檔）`);
+      } else if (mode === 'html') {
+        const html = await buildExportDocumentHTML(items, false);
+        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+        triggerBlobDownload(blob, `${filenameBase}.html`);
+        toast(`✓ 已下載可攜式 HTML 完整報告（共 ${items.length} 篇）`);
+      } else if (mode === 'pdf') {
+        const html = await buildExportDocumentHTML(items, false);
+        const win = window.open('', '_blank');
+        if (win) {
+          win.document.open();
+          win.document.write(html);
+          win.document.close();
+          toast(`✓ 已開啟 ${items.length} 篇整合 PDF 預覽，請於列印視窗選擇「另存為 PDF」`);
+          setTimeout(() => { win.focus(); win.print(); }, 600);
+        } else {
+          toast('瀏覽器封鎖了彈出視窗，請允許彈出視窗後再試一次 PDF 匯出');
+        }
       }
+    } catch (err) {
+      toast('匯出發生錯誤：' + err.message);
     }
+  }
+
+  function exportSelectedVault() {
+    const selected = state.vault.filter(v => state.selectedVaultIds.has(v.id));
+    if (!selected.length) {
+      toast('請先選擇欲匯出的報告');
+      return;
+    }
+    const fmt = document.getElementById('vaultBatchFormat')?.value || 'docx';
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filenameBase = `Atelier_Biostatistica_自訂匯出_${selected.length}篇_${stamp}`;
+    exportItems(selected, fmt, filenameBase);
   }
 
   function exportMasterDossier(mode) {
@@ -3409,12 +3434,18 @@ const App = (() => {
 
   function exportSingleVaultItem(mode) {
     const it = state.vault.find(v => v.id === state.activeVaultReaderId);
-    if (it) exportItems([it], mode, `Biostat_Report_${it.id}`);
+    if (it) {
+      const slug = ExportEngine.sanitizeFilename(it.moduleTitle, it.id);
+      exportItems([it], mode, `Biostat_${slug}`);
+    }
   }
 
   function exportItemById(id, mode) {
     const it = state.vault.find(v => v.id === id);
-    if (it) exportItems([it], mode, `Biostat_Report_${it.id}`);
+    if (it) {
+      const slug = ExportEngine.sanitizeFilename(it.moduleTitle, it.id);
+      exportItems([it], mode, `Biostat_${slug}`);
+    }
   }
 
   window.addEventListener('DOMContentLoaded', init);
@@ -3470,6 +3501,10 @@ const App = (() => {
     renderWithPythonSeaborn,
     downloadActiveChart,
     saveActiveAnalysisToVault,
+    toggleVaultSelection,
+    selectAllVault,
+    deselectAllVault,
+    exportSelectedVault,
     updateVaultNote,
     openVaultReader,
     deleteVaultItem,

@@ -1637,6 +1637,106 @@ select.form-control {
   margin-top: 3px;
 }
 
+/* Report Vault Custom Batch Export Toolbar & Card Checkboxes */
+.vault-batch-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 18px;
+  padding: 14px 20px;
+  background: var(--lp-surface-elevated);
+  border: 1px solid var(--lp-vicuna);
+  border-left: 4px solid var(--lp-kummel);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-card);
+}
+
+.vault-batch-left,
+.vault-batch-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.vault-batch-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--lp-kummel);
+}
+
+.vault-batch-count {
+  font-size: 0.83rem;
+  color: var(--lp-ink-secondary);
+  padding: 4px 10px;
+  background: var(--lp-surface-muted);
+  border: 1px solid var(--lp-border);
+  border-radius: 99px;
+}
+
+.vault-batch-count strong {
+  color: var(--lp-kummel);
+}
+
+.vault-format-select {
+  width: auto !important;
+  min-width: 270px;
+  padding: 7px 30px 7px 11px !important;
+  font-size: 0.81rem !important;
+}
+
+.vault-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.vault-select-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 2px;
+  border: 1px solid var(--lp-border-strong);
+  background: var(--lp-surface-elevated);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--lp-ink);
+  cursor: pointer;
+  transition: var(--transition);
+  user-select: none;
+}
+
+.vault-select-check:hover {
+  border-color: var(--lp-kummel);
+  color: var(--lp-kummel);
+}
+
+.vault-select-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--lp-kummel);
+  cursor: pointer;
+}
+
+.vault-item.selected {
+  border-color: var(--lp-kummel);
+  background: linear-gradient(180deg, var(--lp-surface-elevated) 0%, var(--lp-surface) 100%);
+  box-shadow: 0 0 0 1.5px var(--lp-kummel), var(--shadow-hover);
+}
+
+.vault-item.selected .vault-select-check {
+  border-color: var(--lp-kummel);
+  background: var(--lp-kummel-soft);
+  color: var(--lp-kummel);
+}
+
 /* Quick Copy Results Ribbon */
 .quick-copy-card {
   margin-top: 14px;

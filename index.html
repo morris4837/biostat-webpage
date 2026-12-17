@@ -498,21 +498,42 @@
       <div class="section-header">
         <div>
           <div class="section-eyebrow">STEP 05 · RESEARCH REPORT VAULT &amp; DOSSIER ARCHIVE</div>
-          <h2 class="section-title">報告典藏室：直接存取、檢視與匯出分析報告</h2>
-          <p class="section-desc">所有儲存的分析結果、統計方法理由、並排表與客製化圖表皆自動保存在本地典藏室（重新整理網頁亦不會遺失），支援一鍵匯出 Word、PDF 與獨立 HTML 報告。</p>
+          <h2 class="section-title">報告典藏室：直接存取、檢視與自訂批次匯出</h2>
+          <p class="section-desc">所有儲存的分析結果、統計方法理由、並排表與客製化圖表皆自動保存在本地典藏室，支援單筆匯出、全部匯出與自訂勾選多筆整合匯出（Word .docx / PDF / ZIP）。</p>
         </div>
         <div class="btn-group">
-          <button class="btn-lp btn-lp-primary" onclick="App.exportMasterDossier('word')">匯出全部為 Word 報告 (.doc)</button>
-          <button class="btn-lp btn-lp-dark" onclick="App.exportMasterDossier('pdf')">列印 / 另存 PDF 報告</button>
-          <button class="btn-lp" onclick="App.exportMasterDossier('html')">下載可攜式 HTML 總報告</button>
+          <button class="btn-lp btn-lp-primary" onclick="App.exportMasterDossier('docx')">匯出全部 Word (.docx)</button>
+          <button class="btn-lp btn-lp-dark" onclick="App.exportMasterDossier('pdf')">全部另存 PDF</button>
+          <button class="btn-lp" onclick="App.exportMasterDossier('zip')">全部打包 ZIP</button>
+          <button class="btn-lp" onclick="App.exportMasterDossier('html')">全部 HTML</button>
           <button class="btn-lp" onclick="App.clearVault()">清空典藏室</button>
+        </div>
+      </div>
+
+      <!-- Custom Batch Selection & Export Toolbar -->
+      <div id="vaultBatchBar" class="vault-batch-bar no-print" style="display:none;">
+        <div class="vault-batch-left">
+          <span class="vault-batch-label">✦ 自訂批次匯出</span>
+          <span class="vault-batch-count">已選取 <strong id="vaultSelectedCount">0</strong> / <span id="vaultTotalCount">0</span> 筆報告</span>
+          <div class="btn-group">
+            <button type="button" class="btn-lp btn-sm" onclick="App.selectAllVault()">全選</button>
+            <button type="button" class="btn-lp btn-sm" onclick="App.deselectAllVault()">取消全選</button>
+          </div>
+        </div>
+        <div class="vault-batch-right">
+          <select id="vaultBatchFormat" class="form-control vault-format-select" aria-label="選擇批次匯出檔案格式">
+            <option value="docx">Word (.docx) — 整合單檔，適合修改編輯</option>
+            <option value="pdf">PDF 正式報告 — 整合單檔，適合閱讀列印</option>
+            <option value="zip">ZIP 壓縮包 (.zip) — 各篇獨立成檔打包下載</option>
+          </select>
+          <button type="button" id="btnExportSelectedVault" class="btn-lp btn-lp-primary" onclick="App.exportSelectedVault()">✦ 匯出所選資料</button>
         </div>
       </div>
 
       <div id="vaultEmptyState" class="lp-card" style="text-align:center; padding:48px 24px;">
         <div style="font-family:var(--font-serif); font-size:1.5rem; color:var(--lp-espresso); margin-bottom:8px;">典藏室尚無已儲存的分析報告</div>
         <p style="color:var(--lp-taupe); font-size:0.9rem; max-width:520px; margin:0 auto 18px;">
-          請於「01 資料匯入」、「02 統計檢定」、「03 存活迴歸」或「04 臨床指標」完成任一分析後，點擊「✦ 存入報告典藏室」，即可在此永久存取、編輯備註並匯出完整報告。
+          請於「01 資料匯入」、「02 統計檢定」、「03 存活迴歸」或「04 臨床指標」完成任一分析後，點擊「✦ 存入報告典藏室」，即可在此永久存取、編輯備註並自訂勾選匯出完整報告。
         </p>
         <button class="btn-lp btn-lp-primary" onclick="App.switchTab('map')">前往執行第一項統計分析</button>
       </div>
@@ -524,7 +545,8 @@
         <div class="lp-card-title">
           <span id="readerTitle">報告詳情預覽</span>
           <div class="btn-group">
-            <button class="btn-lp btn-sm btn-lp-primary" onclick="App.exportSingleVaultItem('word')">下載此篇 Word (.doc)</button>
+            <button class="btn-lp btn-sm btn-lp-primary" onclick="App.exportSingleVaultItem('docx')">下載此篇 Word (.docx)</button>
+            <button class="btn-lp btn-sm btn-lp-dark" onclick="App.exportSingleVaultItem('pdf')">此篇另存 PDF</button>
             <button class="btn-lp btn-sm" onclick="App.exportSingleVaultItem('html')">下載此篇 HTML</button>
             <button class="btn-lp btn-sm" onclick="document.getElementById('vaultReaderCard').style.display='none'">關閉預覽</button>
           </div>
@@ -540,6 +562,7 @@
   <script src="stats-engine.js"></script>
   <script src="sample-data.js"></script>
   <script src="chart-studio.js"></script>
+  <script src="export-engine.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
