@@ -165,6 +165,7 @@ const App = (() => {
     columns: [], // [{ name, type: 'numeric'|'binary'|'categorical', autoType, isOverridden, isNumeric, missing, uniqueCount, levels, desc }]
     missingStrategy: 'none',
     missingScopeMode: 'all', // 'all' | 'selected'
+    missingScopeUserTouched: false,
     missingTargetCols: new Set(),
     missingReport: null,
     previewMode: 'first', // 'first' | 'affected'
@@ -621,6 +622,7 @@ const App = (() => {
     state.columns = [];
     state.missingStrategy = 'none';
     state.missingScopeMode = 'all';
+    state.missingScopeUserTouched = false;
     state.missingTargetCols = new Set();
     state.missingReport = null;
     state.previewMode = 'first';
@@ -842,6 +844,7 @@ const App = (() => {
     state.logOutcomeCol = null;
     state.logPosVal = null;
     state.missingScopeMode = 'all';
+    state.missingScopeUserTouched = false;
     state.missingTargetCols = new Set();
     state.previewMode = 'first';
     const editor = document.getElementById('valueLabelEditorBox');
@@ -915,6 +918,28 @@ const App = (() => {
     // Keep missingTargetCols valid for current dataset
     state.missingTargetCols.forEach(c => { if (!colNames.includes(c)) state.missingTargetCols.delete(c); });
 
+    // For wide clinical / multi-omics tables (>10 cols), auto-detect core analysis columns when entering drop_all
+    // so optional sparse clinical annotations (like Disease Free / Ethnicity / Subtype) don't wipe out the cohort!
+    const corePattern = /(copy.?number|\bcna\b|\brna\b|\bmrna\b|expression|os_months|os_event|os_status|overall.?survival|progress.*free|\bpfs\b)/i;
+    const detectedCoreAll = nonEmptyCols.filter(c => corePattern.test(c) && (colMissingCounts[c] / raw.length) < 0.5);
+    const detectedCoreWithMissing = detectedCoreAll.filter(c => colMissingCounts[c] > 0);
+
+    if (strategy === 'drop_all' && !state.missingScopeUserTouched && nonEmptyCols.length > 10) {
+      if (detectedCoreAll.length > 0) {
+        state.missingScopeMode = 'selected';
+        state.missingTargetCols = new Set(detectedCoreWithMissing);
+      } else {
+        // Fallback for wide non-omics tables: primary leading columns (first 6) with <20% missing
+        const leadMiss = nonEmptyCols.slice(0, 6).filter(c => colMissingCounts[c] > 0 && (colMissingCounts[c] / raw.length) < 0.2);
+        if (leadMiss.length > 0) {
+          state.missingScopeMode = 'selected';
+          state.missingTargetCols = new Set(leadMiss);
+        }
+      }
+    } else if ((strategy === 'impute_median' || strategy === 'impute_mean') && !state.missingScopeUserTouched) {
+      state.missingScopeMode = 'all';
+    }
+
     const targetCols = state.missingScopeMode === 'selected'
       ? [...state.missingTargetCols].filter(c => nonEmptyCols.includes(c))
       : nonEmptyCols;
@@ -978,6 +1003,8 @@ const App = (() => {
       strategy,
       scopeMode: state.missingScopeMode,
       targetCols,
+      detectedCoreAll,
+      detectedCoreWithMissing,
       allEmptyCols,
       colsWithPartialMissing: colsWithPartialMissing.map(c => ({
         col: c,
@@ -1503,11 +1530,13 @@ const App = (() => {
   }
 
   function setMissingScopeMode(mode) {
+    state.missingScopeUserTouched = true;
     state.missingScopeMode = mode;
     applyMissingStrategy(state.missingStrategy, false);
   }
 
   function toggleMissingTargetCol(colName, checked) {
+    state.missingScopeUserTouched = true;
     if (checked) state.missingTargetCols.add(colName);
     else state.missingTargetCols.delete(colName);
     state.missingScopeMode = 'selected';
@@ -1515,6 +1544,7 @@ const App = (() => {
   }
 
   function selectAllMissingTargetCols(selectAll) {
+    state.missingScopeUserTouched = true;
     const rep = state.missingReport;
     state.missingTargetCols.clear();
     if (selectAll && rep?.colsWithPartialMissing) {
@@ -1619,6 +1649,12 @@ const App = (() => {
     el.classList.remove('is-warn');
 
     if (rep.strategy === 'drop_all' && rep.scopeMode === 'selected' && rep.targetCols.length === 0) {
+      if (rep.detectedCoreAll?.length > 0 && rep.detectedCoreWithMissing?.length === 0 && !state.missingScopeUserTouched) {
+        el.innerHTML = `
+          <div class="missing-result-title">✓ 核心分析欄位已完整無缺失（有效總筆數：${rep.rawRowCount} 筆）</div>
+          <div>核心欄位（${rep.detectedCoreAll.slice(0, 5).map(esc).join('、')}）均無缺失值，無需刪除個案。若需針對其他附屬臨床欄位刪除缺失，請於上方勾選對應欄位。</div>`;
+        return;
+      }
       el.innerHTML = `
         <div class="missing-result-title">請在上方勾選至少 1 個關鍵欄位，系統將立即刪除所選欄位含缺失值的資料列</div>
         <div>目前保留全部 <strong>${rep.rawRowCount}</strong> 筆（尚未勾選刪除條件欄位）。</div>`;
