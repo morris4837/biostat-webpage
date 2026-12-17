@@ -73,6 +73,14 @@ const App = (() => {
     power: {
       title: "統計檢定力 (Statistical Power, 1 − β)",
       body: "當組間真實存在差異時，研究能成功檢出顯著結果（避免偽陰性）的機率；臨床研究與 IRB 計畫書通常要求目標檢定力 ≥ 80%（0.80）。"
+    },
+    outlier: {
+      title: "離群值偵測 (Tukey 1.5 × IQR 規則)",
+      body: "依據四分位距 IQR = Q3 − Q1 計算上下界 [Q1 − 1.5×IQR, Q3 + 1.5×IQR]。超出範圍的極端數值可能是輸入錯誤或極端個案，可一鍵排除並重新檢定以做敏感度分析。"
+    },
+    c_stat: {
+      title: "模型判別力 (C-statistic / AUC) 與 Nagelkerke R²",
+      body: "C-statistic 等同於預測機率之 ROC 曲線下面積 (AUC)，衡量羅吉斯迴歸區分陽性與陰性個案的能力；Nagelkerke R²（0–1）則衡量多變項模型的整體解釋力。"
     }
   };
 
@@ -157,6 +165,10 @@ const App = (() => {
     colTypeOverrides: {}, // { [colName]: 'numeric' | 'binary' | 'categorical' }
     valueLabels: {},      // { [colName]: { [rawVal]: labelText } }
     editingLabelCol: null,
+    rowFilters: [],       // [{ id, col, op, value }]
+    derivedGroups: [],    // [{ newCol, sourceCol, mode, cutoff, summary }]
+    outlierExcludedCols: new Set(),
+    preOutlierInfo: {},   // { [col]: { count, lowerFence, upperFence, samples } }
     ingestMode: 'file',
 
     activeScenario: 'two_ind',
@@ -171,6 +183,10 @@ const App = (() => {
     coxCriteriaText: '單變項 Cox 迴歸 p < 0.10 或具臨床重要意義之先驗共變項納入多變項模型。',
     regMultiSelected: null,
     regCriteriaText: '單變項相關 p < 0.10 及臨床干擾因子（如年齡、性別）納入多元線性迴歸與偏相關模型。',
+    logMultiSelected: null,
+    logOutcomeCol: null,
+    logPosVal: null,
+    logCriteriaText: '單變項羅吉斯迴歸 p < 0.10 或具臨床意義之共變項納入多變項調整模型。',
 
     medBSub: 'risk2x2',
     riskInputMode: 'dataset', // 'dataset' | 'manual'
@@ -509,8 +525,15 @@ const App = (() => {
     state.colTypeOverrides = {};
     state.valueLabels = {};
     state.editingLabelCol = null;
+    state.rowFilters = [];
+    state.derivedGroups = [];
+    state.outlierExcludedCols = new Set();
+    state.preOutlierInfo = {};
     state.coxMultiSelected = null;
     state.regMultiSelected = null;
+    state.logMultiSelected = null;
+    state.logOutcomeCol = null;
+    state.logPosVal = null;
     const editor = document.getElementById('valueLabelEditorBox');
     if (editor) editor.style.display = 'none';
     applyMissingStrategy(document.getElementById('missingStrategy').value, true);
@@ -584,6 +607,97 @@ const App = (() => {
       });
     }
 
+    // Apply derived cut-off grouping columns (continuous -> Low/High, Tertiles, Quartiles, Custom cut)
+    if (state.derivedGroups.length) {
+      state.derivedGroups.forEach(dg => {
+        const nums = StatsEngine.cleanNums(processed.map(r => r[dg.sourceCol])).sort((a, b) => a - b);
+        if (nums.length < 2) return;
+        let q50 = StatsEngine.quantile(nums, 0.5);
+        let q33 = StatsEngine.quantile(nums, 1 / 3);
+        let q67 = StatsEngine.quantile(nums, 2 / 3);
+        let q25 = StatsEngine.quantile(nums, 0.25);
+        let q75 = StatsEngine.quantile(nums, 0.75);
+        const cutVal = dg.mode === 'custom' && Number.isFinite(Number(dg.cutoff)) ? Number(dg.cutoff) : q50;
+
+        processed = processed.map(r => {
+          const out = { ...r };
+          const rawV = r[dg.sourceCol];
+          if (rawV === '' || rawV === null || rawV === undefined || !Number.isFinite(Number(rawV))) {
+            out[dg.newCol] = '';
+            return out;
+          }
+          const v = Number(rawV);
+          if (dg.mode === 'median') {
+            out[dg.newCol] = v >= q50 ? `High (≥${q50.toFixed(2)})` : `Low (<${q50.toFixed(2)})`;
+          } else if (dg.mode === 'custom') {
+            out[dg.newCol] = v >= cutVal ? `≥ ${cutVal}` : `< ${cutVal}`;
+          } else if (dg.mode === 'tertile') {
+            out[dg.newCol] = v < q33 ? 'T1 (Low)' : (v < q67 ? 'T2 (Mid)' : 'T3 (High)');
+          } else if (dg.mode === 'quartile') {
+            out[dg.newCol] = v < q25 ? 'Q1' : (v < q50 ? 'Q2' : (v < q75 ? 'Q3' : 'Q4'));
+          }
+          return out;
+        });
+      });
+    }
+
+    // Apply subgroup row filters
+    if (state.rowFilters.length) {
+      processed = processed.filter(r => state.rowFilters.every(f => {
+        const v = r[f.col];
+        if (v === '' || v === null || v === undefined) return false;
+        const sVal = String(v).trim();
+        const tVal = String(f.value).trim();
+        if (f.op === 'eq') return sVal === tVal;
+        if (f.op === 'neq') return sVal !== tVal;
+        const nv = Number(v), nt = Number(f.value);
+        if (!Number.isFinite(nv) || !Number.isFinite(nt)) return false;
+        if (f.op === 'gt') return nv > nt;
+        if (f.op === 'gte') return nv >= nt;
+        if (f.op === 'lt') return nv < nt;
+        if (f.op === 'lte') return nv <= nt;
+        return true;
+      }));
+    }
+
+    // Compute 1.5x IQR outlier fences BEFORE applying outlier exclusions (so excluded columns remember their fences)
+    state.preOutlierInfo = {};
+    if (processed.length) {
+      Object.keys(processed[0]).forEach(col => {
+        const nums = StatsEngine.cleanNums(processed.map(r => r[col]));
+        const uniq = new Set(nums);
+        if (nums.length >= 6 && uniq.size > 2) {
+          const d = StatsEngine.describeNumeric(nums);
+          if (d && d.iqr > 0) {
+            const lowerFence = d.q1 - 1.5 * d.iqr;
+            const upperFence = d.q3 + 1.5 * d.iqr;
+            const outs = nums.filter(x => x < lowerFence || x > upperFence);
+            state.preOutlierInfo[col] = {
+              count: outs.length,
+              lowerFence,
+              upperFence,
+              samples: outs.slice(0, 4).map(x => Number(x.toFixed(2)))
+            };
+          }
+        }
+      });
+    }
+
+    // Exclude outlier rows for any user-toggled columns
+    if (state.outlierExcludedCols.size > 0) {
+      const activeExcl = [...state.outlierExcludedCols].filter(c => state.preOutlierInfo[c]);
+      if (activeExcl.length) {
+        processed = processed.filter(r => activeExcl.every(col => {
+          const v = r[col];
+          if (v === '' || v === null || v === undefined) return true;
+          const nv = Number(v);
+          if (!Number.isFinite(nv)) return true;
+          const info = state.preOutlierInfo[col];
+          return nv >= info.lowerFence && nv <= info.upperFence;
+        }));
+      }
+    }
+
     state.rows = processed;
     profileColumns();
     updateRibbon();
@@ -594,7 +708,7 @@ const App = (() => {
     else if (state.activeTab === 'medA') { renderMedAControls(); runMedAAnalysis(); }
     else if (state.activeTab === 'medB') { renderMedBControls(); runMedBAnalysis(); }
 
-    if (!skipToast) toast('已更新缺失值處理策略並重新計算欄位統計');
+    if (!skipToast) toast('已更新資料前處理設定並重新計算欄位統計');
   }
 
   function profileColumns() {
@@ -635,6 +749,7 @@ const App = (() => {
       if (type !== 'numeric' || uniq.length <= 12) {
         nonEmpty.forEach(v => { freq[v] = (freq[v] || 0) + 1; });
       }
+      const outlierInfo = (type === 'numeric' && state.preOutlierInfo[name]) ? state.preOutlierInfo[name] : null;
 
       return {
         name,
@@ -648,7 +763,8 @@ const App = (() => {
         uniqueCount: uniq.length,
         levels: uniq.slice(0, 15),
         freq,
-        desc
+        desc,
+        outlierInfo
       };
     });
   }
@@ -768,9 +884,207 @@ const App = (() => {
     toast('已重設所有手動欄位型別與代碼標籤');
   }
 
+  /* -------------------- Data Prep: Subgroup Filters, Cut-off Grouping & Outliers -------------------- */
+  function renderDataPrepControls() {
+    const fltColSel = document.getElementById('fltCol');
+    const cutColSel = document.getElementById('cutCol');
+    if (!fltColSel || !cutColSel) return;
+
+    const prevFlt = fltColSel.value;
+    const prevCut = cutColSel.value;
+    const allCols = state.columns.map(c => c.name);
+    const numCols = state.columns.filter(c => c.type === 'numeric').map(c => c.name);
+
+    fltColSel.innerHTML = allCols.map(c => `<option value="${esc(c)}" ${c === prevFlt ? 'selected' : ''}>${esc(c)}</option>`).join('');
+    cutColSel.innerHTML = numCols.length
+      ? numCols.map(c => `<option value="${esc(c)}" ${c === prevCut ? 'selected' : ''}>${esc(c)}</option>`).join('')
+      : '<option value="">（無連續數值欄位）</option>';
+
+    onFilterColChange();
+    onCutoffColChange();
+
+    // Render active filter chips
+    const fltWrap = document.getElementById('activeFilterChips');
+    const opLabels = { eq: '=', neq: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤' };
+    fltWrap.innerHTML = state.rowFilters.length
+      ? state.rowFilters.map(f => `
+          <span class="filter-chip">
+            <span><strong>${esc(f.col)}</strong> ${opLabels[f.op] || f.op} ${esc(f.value)}</span>
+            <button type="button" title="移除此篩選條件" onclick="App.removeRowFilter('${f.id}')">×</button>
+          </span>`).join('')
+      : '<span style="font-size:0.74rem; color:var(--lp-muted);">目前無篩選條件（使用全體樣本）</span>';
+
+    // Render derived cut-off grouping chips
+    const drvWrap = document.getElementById('derivedGroupChips');
+    drvWrap.innerHTML = state.derivedGroups.length
+      ? state.derivedGroups.map(dg => `
+          <span class="filter-chip derived-chip">
+            <span>✦ <strong>${esc(dg.newCol)}</strong>（由 ${esc(dg.sourceCol)} 切分）</span>
+            <button type="button" title="移除此衍生分組欄" onclick="App.removeDerivedGroup('${esc(dg.newCol).replace(/'/g, "\\'")}')">×</button>
+          </span>`).join('')
+      : '';
+
+    // Status pill & reset button
+    const activeCount = state.rowFilters.length + state.derivedGroups.length + state.outlierExcludedCols.size;
+    const badge = document.getElementById('prepActiveBadge');
+    const resetBtn = document.getElementById('btnResetPrep');
+    if (badge) {
+      if (activeCount > 0) {
+        const parts = [];
+        if (state.rowFilters.length) parts.push(`${state.rowFilters.length} 項篩選`);
+        if (state.derivedGroups.length) parts.push(`${state.derivedGroups.length} 個衍生分組`);
+        if (state.outlierExcludedCols.size) parts.push(`${state.outlierExcludedCols.size} 欄排除極端值`);
+        badge.textContent = `啟用中：${parts.join(' · ')}（保留 ${state.rows.length} / ${state.rawRows.length} 筆）`;
+        badge.style.display = 'inline-flex';
+      } else {
+        badge.style.display = 'none';
+      }
+    }
+    if (resetBtn) resetBtn.style.display = activeCount > 0 ? 'inline-flex' : 'none';
+  }
+
+  function onFilterColChange() {
+    const colName = document.getElementById('fltCol')?.value;
+    const wrap = document.getElementById('fltValWrap');
+    const opSel = document.getElementById('fltOp');
+    if (!colName || !wrap) return;
+    const col = state.columns.find(c => c.name === colName);
+    if (col && col.type !== 'numeric' && col.levels.length) {
+      if (opSel && !['eq', 'neq'].includes(opSel.value)) opSel.value = 'eq';
+      wrap.innerHTML = `<select id="fltVal" class="form-control">${col.levels.map(lv => `<option value="${esc(lv)}">${esc(lv)}</option>`).join('')}</select>`;
+    } else {
+      const med = col?.desc ? col.desc.median.toFixed(1) : '';
+      wrap.innerHTML = `<input type="number" step="any" id="fltVal" class="form-control" value="${esc(med)}" placeholder="輸入數值" />`;
+    }
+  }
+
+  function addRowFilter() {
+    const col = document.getElementById('fltCol')?.value;
+    const op = document.getElementById('fltOp')?.value || 'eq';
+    const val = (document.getElementById('fltVal')?.value ?? '').trim();
+    if (!col || val === '') {
+      toast('請選擇篩選欄位並輸入篩選條件值');
+      return;
+    }
+    const prevRows = state.rows.length;
+    const newFilter = { id: 'FLT-' + Date.now(), col, op, value: val };
+    state.rowFilters.push(newFilter);
+    applyMissingStrategy(state.missingStrategy, true);
+    if (state.rows.length === 0) {
+      // Auto-revert empty filter so user is never stuck with 0 rows!
+      state.rowFilters = state.rowFilters.filter(f => f.id !== newFilter.id);
+      applyMissingStrategy(state.missingStrategy, true);
+      toast('⚠ 此條件篩選後無符合資料（0 筆），已自動取消該條件');
+      return;
+    }
+    toast(`✓ 已套用篩選：保留 ${state.rows.length} 筆（原 ${prevRows} 筆）`);
+  }
+
+  function removeRowFilter(id) {
+    state.rowFilters = state.rowFilters.filter(f => f.id !== id);
+    applyMissingStrategy(state.missingStrategy, true);
+    toast(`已移除篩選條件（目前 ${state.rows.length} 筆）`);
+  }
+
+  function onCutoffColChange() {
+    const colName = document.getElementById('cutCol')?.value;
+    const mode = document.getElementById('cutMode')?.value || 'median';
+    const nameInp = document.getElementById('cutNewColName');
+    const customInp = document.getElementById('cutCustomVal');
+    const hint = document.getElementById('cutHintText');
+    const col = state.columns.find(c => c.name === colName);
+    if (!col || !col.desc) {
+      if (hint) hint.textContent = '';
+      return;
+    }
+    const suffixMap = { median: 'HiLo', custom: 'CutGrp', tertile: 'Tertile', quartile: 'Quartile' };
+    if (nameInp) nameInp.value = `${colName}_${suffixMap[mode] || 'Grp'}`;
+    if (customInp) {
+      customInp.style.display = mode === 'custom' ? 'block' : 'none';
+      if (mode === 'custom' && customInp.value === '') customInp.value = Number(col.desc.median.toFixed(1));
+    }
+    if (hint) {
+      hint.textContent = `「${colName}」中位數 = ${col.desc.median.toFixed(2)}，Q1–Q3 = ${col.desc.q1.toFixed(2)}–${col.desc.q3.toFixed(2)}，範圍 [${col.desc.min.toFixed(2)}, ${col.desc.max.toFixed(2)}]`;
+    }
+  }
+
+  function onCutoffModeChange() {
+    const customInp = document.getElementById('cutCustomVal');
+    const mode = document.getElementById('cutMode')?.value || 'median';
+    if (customInp) {
+      customInp.style.display = mode === 'custom' ? 'block' : 'none';
+      const colName = document.getElementById('cutCol')?.value;
+      const col = state.columns.find(c => c.name === colName);
+      if (mode === 'custom' && col?.desc) customInp.value = Number(col.desc.median.toFixed(1));
+    }
+    onCutoffColChange();
+  }
+
+  function createCutoffGroup() {
+    const sourceCol = document.getElementById('cutCol')?.value;
+    const mode = document.getElementById('cutMode')?.value || 'median';
+    const customVal = document.getElementById('cutCustomVal')?.value;
+    let newCol = (document.getElementById('cutNewColName')?.value || '').trim();
+    if (!sourceCol) {
+      toast('請先選擇要切分的連續數值欄位');
+      return;
+    }
+    if (mode === 'custom' && (customVal === '' || !Number.isFinite(Number(customVal)))) {
+      toast('請輸入有效的自訂切點數值');
+      return;
+    }
+    if (!newCol) newCol = `${sourceCol}_Group`;
+    // Replace if same name exists in derivedGroups
+    state.derivedGroups = state.derivedGroups.filter(d => d.newCol !== newCol);
+    state.derivedGroups.push({
+      newCol,
+      sourceCol,
+      mode,
+      cutoff: mode === 'custom' ? Number(customVal) : null
+    });
+    applyMissingStrategy(state.missingStrategy, true);
+    toast(`✦ 已產生新分組欄位「${newCol}」，可直接於 02–04 頁選用！`);
+  }
+
+  function removeDerivedGroup(newCol) {
+    state.derivedGroups = state.derivedGroups.filter(d => d.newCol !== newCol);
+    delete state.colTypeOverrides[newCol];
+    applyMissingStrategy(state.missingStrategy, true);
+    toast(`已移除衍生分組欄位「${newCol}」`);
+  }
+
+  function toggleOutlierExclusion(colName) {
+    if (state.outlierExcludedCols.has(colName)) {
+      state.outlierExcludedCols.delete(colName);
+      applyMissingStrategy(state.missingStrategy, true);
+      toast(`已還原「${colName}」的極端值個案（目前 ${state.rows.length} 筆）`);
+    } else {
+      state.outlierExcludedCols.add(colName);
+      applyMissingStrategy(state.missingStrategy, true);
+      if (state.rows.length < 3) {
+        state.outlierExcludedCols.delete(colName);
+        applyMissingStrategy(state.missingStrategy, true);
+        toast('⚠ 排除後剩餘樣本過少，已自動取消排除');
+        return;
+      }
+      toast(`✓ 已依 1.5×IQR 規則排除「${colName}」極端值（保留 ${state.rows.length} / ${state.rawRows.length} 筆）`);
+    }
+  }
+
+  function resetDataPrep() {
+    state.rowFilters = [];
+    state.derivedGroups = [];
+    state.outlierExcludedCols.clear();
+    applyMissingStrategy(state.missingStrategy, true);
+    toast('已重設全部篩選條件、衍生分組與極端值排除設定');
+  }
+
   function updateRibbon() {
     document.getElementById('ribbonDatasetName').textContent = state.datasetName || '未載入';
-    document.getElementById('ribbonRowCount').textContent = state.rows.length;
+    const isFiltered = state.rows.length !== state.rawRows.length;
+    document.getElementById('ribbonRowCount').textContent = isFiltered
+      ? `${state.rows.length}（原 ${state.rawRows.length}，已篩選）`
+      : state.rows.length;
     document.getElementById('ribbonColCount').textContent = state.columns.length;
     const modeMap = {
       none: '各檢定自動排除缺失 (Listwise)',
@@ -786,13 +1100,16 @@ const App = (() => {
     const numCount = state.columns.filter(c => c.type === 'numeric').length;
     const catCount = state.columns.filter(c => c.type !== 'numeric').length;
     const totalMissing = state.columns.reduce((acc, c) => acc + c.missing, 0);
+    const totalOutliers = state.columns.reduce((acc, c) => acc + (c.outlierInfo ? c.outlierInfo.count : 0), 0);
 
     document.getElementById('dataSummaryKpis').innerHTML = `
-      <div class="kpi-tile"><div class="kpi-label">有效總筆數</div><div class="kpi-value">${state.rows.length}</div><div class="kpi-sub">獨立觀測列</div></div>
-      <div class="kpi-tile"><div class="kpi-label">連續數值欄位</div><div class="kpi-value">${numCount}</div><div class="kpi-sub">自動常態性檢定</div></div>
-      <div class="kpi-tile"><div class="kpi-label">類別 / 二元欄位</div><div class="kpi-value">${catCount}</div><div class="kpi-sub">分組與事件指標</div></div>
+      <div class="kpi-tile"><div class="kpi-label">有效總筆數</div><div class="kpi-value">${state.rows.length}</div><div class="kpi-sub">${state.rows.length !== state.rawRows.length ? `原 ${state.rawRows.length} 筆（已篩選）` : '獨立觀測列'}</div></div>
+      <div class="kpi-tile"><div class="kpi-label">連續 / 類別欄位</div><div class="kpi-value">${numCount} / ${catCount}</div><div class="kpi-sub">自動辨識＋可微調</div></div>
       <div class="kpi-tile"><div class="kpi-label">總缺失格數</div><div class="kpi-value">${totalMissing}</div><div class="kpi-sub">可於上方切換插補</div></div>
+      <div class="kpi-tile"><div class="kpi-label">離群值偵測 (1.5×IQR)</div><div class="kpi-value" style="${totalOutliers > 0 ? 'color:var(--lp-burgundy);' : ''}">${totalOutliers}</div><div class="kpi-sub">${state.outlierExcludedCols.size > 0 ? `已排除 ${state.outlierExcludedCols.size} 欄極端值` : '可於下表一鍵排除'}</div></div>
     `;
+
+    renderDataPrepControls();
 
     // Toggle reset button visibility
     const hasMetaEdits = Object.keys(state.colTypeOverrides).length > 0 || Object.keys(state.valueLabels).length > 0;
@@ -803,18 +1120,33 @@ const App = (() => {
     const rowsHtml = state.columns.map(c => {
       let summary = '';
       let normCell = '—';
+      let outlierCell = '<span class="outlier-ok">—</span>';
+      const safeColJs = esc(c.name).replace(/'/g, "\\'");
+
       if (c.desc && c.type === 'numeric') {
         summary = `Mean±SD: <strong>${c.desc.mean.toFixed(2)} ± ${c.desc.sd.toFixed(2)}</strong> &nbsp;|&nbsp; Median(IQR): ${c.desc.median.toFixed(2)} (${c.desc.q1.toFixed(2)}–${c.desc.q3.toFixed(2)}) &nbsp;|&nbsp; [${c.desc.min.toFixed(2)}, ${c.desc.max.toFixed(2)}]`;
         normCell = c.desc.isNormal
           ? `<span class="badge badge-param">常態 (p=${StatsEngine.fmtPPlain(c.desc.normP)})</span>`
           : `<span class="badge badge-nonparam">非常態 (p=${StatsEngine.fmtPPlain(c.desc.normP)})</span>`;
+
+        const oi = c.outlierInfo;
+        const isExcl = state.outlierExcludedCols.has(c.name);
+        if (oi && oi.count > 0) {
+          const tipTxt = `合理範圍 [${oi.lowerFence.toFixed(2)}, ${oi.upperFence.toFixed(2)}]；極端值範例：${oi.samples.join(', ')}`;
+          outlierCell = `
+            <div class="outlier-cell">
+              <span class="outlier-badge ${isExcl ? 'is-excluded' : ''}" title="${esc(tipTxt)}">${isExcl ? `✓ 已排除 ${oi.count} 筆` : `⚠ ${oi.count} 筆`}</span>
+              <button type="button" class="btn-outlier-toggle ${isExcl ? 'active' : ''}" onclick="App.toggleOutlierExclusion('${safeColJs}')">${isExcl ? '還原' : '排除'}</button>
+            </div>`;
+        } else {
+          outlierCell = '<span class="outlier-ok">0 筆（正常）</span>';
+        }
       } else {
         const topFreq = Object.entries(c.freq).sort((a, b) => b[1] - a[1]).slice(0, 4)
           .map(([k, v]) => `${esc(k)}: ${v} (${((100 * v) / Math.max(1, c.nValid)).toFixed(1)}%)`).join(' · ');
         summary = topFreq || `${c.uniqueCount} 個相異值`;
       }
 
-      const safeColJs = esc(c.name).replace(/'/g, "\\'");
       const hasLabels = Boolean(state.valueLabels[c.name] && Object.keys(state.valueLabels[c.name]).length);
       const canLabel = (c.type !== 'numeric' && c.uniqueCount <= 20) || c.uniqueCount <= 12;
       const typeSelectHtml = `
@@ -836,6 +1168,7 @@ const App = (() => {
         <td class="num-right">${c.missing > 0 ? `<span class="sig-val">${c.missing} (${c.missingPct.toFixed(1)}%)</span>` : '0 (0.0%)'}</td>
         <td>${summary}</td>
         <td>${normCell}</td>
+        <td>${outlierCell}</td>
       </tr>`;
     }).join('');
 
@@ -845,6 +1178,7 @@ const App = (() => {
           <tr>
             <th>欄位名稱</th><th>欄位型別（可手動切換）</th><th class="num-right">有效 N</th><th class="num-right">缺失 N (%)</th>
             <th>描述統計摘要（Mean±SD / Median(IQR) / 類別分佈）</th><th>常態性診斷 (Shapiro W') ${termTip('shapiro')}</th>
+            <th>離群值偵測 (1.5×IQR) ${termTip('outlier')}</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
@@ -1155,6 +1489,7 @@ const App = (() => {
       const medMap = {
         km: { tab: 'medA', key: 'km', title: 'Kaplan-Meier 存活曲線 ＋ Log-Rank 檢定', reason: ex.medKm },
         cox: { tab: 'medA', key: 'cox', title: 'Cox 比例風險迴歸（Crude vs Adjusted HR 並排表）', reason: ex.medCox },
+        logistic: { tab: 'medA', key: 'logistic', title: '多變項羅吉斯迴歸（Crude vs Adjusted OR 並排表＋森林圖）', reason: '適合二元結果（如發病／陽性／入住 ICU）之多因子風險校正，輸出單變項 vs 多變項勝算比 (OR)、C-statistic 與森林圖。' },
         risk2x2: { tab: 'medB', key: 'risk2x2', title: '2×2 表流行病學風險指標 (RR / OR / 風險差 / NNT)', reason: ex.medRisk },
         roc: { tab: 'medB', key: 'roc', title: '診斷檢測評估 (ROC 曲線 / AUC / 最佳 Youden 切點)', reason: ex.medRoc },
         power: { tab: 'medB', key: 'power', title: '樣本數與統計檢定力估算器 (Sample Size & Power)', reason: ex.medPower }
@@ -1259,6 +1594,10 @@ const App = (() => {
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'cox')">
             <div class="wizard-opt-title">Cox 比例風險迴歸 (HR)</div>
             <div class="wizard-opt-desc">${esc(ex.medCox)}</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'logistic')">
+            <div class="wizard-opt-title">多變項羅吉斯迴歸 (Adjusted OR)</div>
+            <div class="wizard-opt-desc">分析二元結局（發病／陽性）之多因子勝算比並排表＋OR 森林圖</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'risk2x2')">
             <div class="wizard-opt-title">2×2 表風險指標 (RR / OR / NNT)</div>
@@ -2121,7 +2460,114 @@ const App = (() => {
           <textarea id="regCriteriaInput" class="form-control" rows="2" oninput="App.onRegCriteriaInput(this.value)">${esc(state.regCriteriaText)}</textarea>
         </div>
       `;
+    } else if (sub === 'logistic') {
+      const binCols = getColsByFilter(c => c.uniqueCount === 2);
+      const outcomeCols = binCols.length ? binCols : catCols;
+      const defaultOut = (state.logOutcomeCol && outcomeCols.includes(state.logOutcomeCol))
+        ? state.logOutcomeCol
+        : (outcomeCols.find(c => /progress|icu|admit|event|status|stage|positive|disease/i.test(c)) || outcomeCols[0] || '');
+      state.logOutcomeCol = defaultOut;
+
+      const outMeta = state.columns.find(c => c.name === defaultOut);
+      const levels = outMeta ? [...outMeta.levels].sort() : ['0', '1'];
+      const preferredPos = levels.find(l => /^(1|yes|true|positive|deceased|dead|stage iii|high)/i.test(String(l))) || levels[levels.length - 1] || '1';
+      if (!state.logPosVal || !levels.includes(state.logPosVal)) state.logPosVal = preferredPos;
+
+      const candCols = state.columns.filter(c =>
+        c.name !== defaultOut &&
+        c.uniqueCount >= 2 && c.uniqueCount <= 180 &&
+        !/^(patient|subject|case|sample)?_?id$/i.test(c.name)
+      );
+      if (!state.logMultiSelected) {
+        state.logMultiSelected = candCols.slice(0, 4).map(c => c.name);
+      } else {
+        state.logMultiSelected = state.logMultiSelected.filter(c => c !== defaultOut && candCols.some(cc => cc.name === c));
+      }
+
+      const candList = candCols.map(c => `
+        <label class="checkbox-item">
+          <input type="checkbox" class="log-cand-chk" value="${esc(c.name)}" checked onchange="App.runMedAAnalysis()" />
+          <span style="flex:1;">${esc(c.name)} <small style="color:var(--lp-muted);">(${c.type === 'numeric' ? '連續' : '類別'})</small></span>
+        </label>`).join('');
+
+      const multiList = candCols.map(c => `
+        <label class="checkbox-item">
+          <input type="checkbox" class="log-multi-chk" value="${esc(c.name)}" ${state.logMultiSelected.includes(c.name) ? 'checked' : ''} onchange="App.onLogMultiToggle()" />
+          <span>納入多變項：<strong>${esc(c.name)}</strong></span>
+        </label>`).join('');
+
+      document.getElementById('medAControls').innerHTML = `
+        <div class="form-group"><label class="form-label">二元結果欄位 (Binary Outcome Y)</label>
+          <select id="logOutCol" class="form-control" onchange="App.onLogOutcomeChange(this.value)">
+            ${outcomeCols.map(c => `<option value="${esc(c)}" ${c === defaultOut ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label class="form-label">陽性事件水準 (Event = 1)</label>
+          <select id="logPosVal" class="form-control" onchange="App.onLogPosValChange(this.value)">
+            ${levels.map(lv => `<option value="${esc(lv)}" ${lv === state.logPosVal ? 'selected' : ''}>${esc(lv)}（設為陽性事件 1）</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label class="form-label">1. 單變項候選因子 (Crude OR)</label>
+          <div class="checkbox-list">${candList}</div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">2. 勾選進入「多變項模型」之因子 (Adjusted OR)</label>
+          <div class="btn-group" style="margin-bottom:6px;">
+            <button type="button" class="btn-lp btn-sm" onclick="App.autoFilterLogMulti(0.10)">自動勾選單變項 p &lt; 0.10</button>
+            <button type="button" class="btn-lp btn-sm" onclick="App.autoFilterLogMulti(0.05)">p &lt; 0.05</button>
+          </div>
+          <div class="checkbox-list" id="logMultiBox">${multiList}</div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">多變項篩選標準說明（自動印於並排表下方）</label>
+          <textarea id="logCriteriaInput" class="form-control" rows="2" oninput="App.onLogCriteriaInput(this.value)">${esc(state.logCriteriaText)}</textarea>
+        </div>
+      `;
     }
+  }
+
+  function onLogOutcomeChange(col) {
+    state.logOutcomeCol = col;
+    state.logPosVal = null;
+    state.logMultiSelected = null;
+    renderMedAControls();
+    runMedAAnalysis();
+  }
+
+  function onLogPosValChange(val) {
+    state.logPosVal = val;
+    runMedAAnalysis();
+  }
+
+  function onLogMultiToggle() {
+    state.logMultiSelected = [...document.querySelectorAll('.log-multi-chk:checked')].map(el => el.value);
+    runMedAAnalysis();
+  }
+
+  function onLogCriteriaInput(val) {
+    state.logCriteriaText = val;
+    const fn = document.getElementById('logFootnoteLive');
+    if (fn) fn.textContent = '多變項模型變數篩選標準：' + val;
+  }
+
+  function autoFilterLogMulti(pThresh) {
+    if (!state._lastLogRows) return;
+    const passCols = new Set();
+    state._lastLogRows.forEach(r => {
+      if (r.uni && r.uni.p < pThresh) passCols.add(r.sourceCol);
+    });
+    if (passCols.size === 0) {
+      toast(`無單變項符合 p < ${pThresh}，保留原勾選項目`);
+      return;
+    }
+    state.logMultiSelected = [...passCols];
+    state.logCriteriaText = `採用單變項羅吉斯迴歸 p < ${pThresh} 作為篩選門檻納入多變項模型。`;
+    document.querySelectorAll('.log-multi-chk').forEach(el => {
+      el.checked = passCols.has(el.value);
+    });
+    const ci = document.getElementById('logCriteriaInput');
+    if (ci) ci.value = state.logCriteriaText;
+    runMedAAnalysis();
   }
 
   function onCoxMultiToggle() {
@@ -2414,6 +2860,99 @@ const App = (() => {
             defaults: {
               title: `${res.method === 'pearson' ? 'Pearson' : 'Spearman'} Correlation Matrix Heatmap`,
               subtitle: '* p < 0.05, ** p < 0.01, *** p < 0.001'
+            }
+          }
+        });
+      }
+
+      else if (sub === 'logistic') {
+        const yCol = document.getElementById('logOutCol')?.value;
+        const posVal = document.getElementById('logPosVal')?.value;
+        if (!yCol) throw new Error('目前資料集無二元結果欄位可供羅吉斯迴歸分析（可於 01 頁透過切分分組產生二元欄位）。');
+        const candNames = [...document.querySelectorAll('.log-cand-chk:checked')].map(el => el.value);
+        const multiNames = [...document.querySelectorAll('.log-multi-chk:checked')].map(el => el.value);
+        const colDefs = candNames.map(cn => {
+          const meta = state.columns.find(c => c.name === cn);
+          return { col: cn, type: meta?.type === 'numeric' ? 'numeric' : 'categorical' };
+        });
+
+        const res = StatsEngine.logisticUniMultiPipeline(state.rows, yCol, posVal, colDefs, multiNames);
+        state._lastLogRows = res.tableRows;
+        const mi = res.modelInfo;
+
+        const bodyHtml = res.tableRows.map(r => {
+          const uTxt = r.uni ? `${r.uni.or.toFixed(3)} (${r.uni.ciLow.toFixed(3)}–${r.uni.ciHigh.toFixed(3)})` : '—';
+          const uP = r.uni ? fmtP(r.uni.p) : '—';
+          const mTxt = r.multi ? `<strong>${r.multi.or.toFixed(3)}</strong> (${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)})` : '<span style="color:var(--lp-muted);">未納入</span>';
+          const mP = r.multi ? fmtP(r.multi.p) : '—';
+          return `<tr>
+            <td><strong>${esc(r.label)}</strong></td>
+            <td class="num-right">${uTxt}</td>
+            <td class="num-right">${uP}</td>
+            <td class="num-right">${mTxt}</td>
+            <td class="num-right">${mP}</td>
+          </tr>`;
+        }).join('');
+
+        const kpiHtml = mi ? `
+          <div class="kpi-grid">
+            <div class="kpi-tile"><div class="kpi-label">多變項完整樣本 N</div><div class="kpi-value">${mi.n}</div><div class="kpi-sub">陽性事件 ${mi.events} 筆 (${((100 * mi.events) / Math.max(1, mi.n)).toFixed(1)}%)</div></div>
+            <div class="kpi-tile"><div class="kpi-label">模型判別力 C-stat (AUC) ${termTip('c_stat')}</div><div class="kpi-value">${mi.cStat.toFixed(3)}</div><div class="kpi-sub">預測機率區辨力</div></div>
+            <div class="kpi-tile"><div class="kpi-label">Nagelkerke Pseudo-R²</div><div class="kpi-value">${mi.nagelkerkeR2.toFixed(3)}</div><div class="kpi-sub">McFadden R² = ${mi.mcfaddenR2.toFixed(3)}</div></div>
+            <div class="kpi-tile"><div class="kpi-label">整體模型概似比檢定</div><div class="kpi-value">χ² = ${mi.lrChi2.toFixed(2)}</div><div class="kpi-sub">p = ${StatsEngine.fmtPPlain(mi.lrP)} | AIC = ${mi.aic.toFixed(1)}</div></div>
+          </div>` : '';
+
+        const tbl = `
+          <div class="lp-card">
+            <div class="lp-card-title"><span>羅吉斯迴歸：單變項 Crude OR vs 多變項 Adjusted OR 並排表（${esc(yCol)} = ${esc(posVal)}）</span></div>
+            ${kpiHtml}
+            <div class="table-scroll">
+              <table class="lp-table">
+                <thead>
+                  <tr>
+                    <th>預測因子 (Predictor / Contrast)</th>
+                    <th class="num-right">單變項 Crude OR (95% CI) ${termTip('or')}</th>
+                    <th class="num-right">單變項 p-value</th>
+                    <th class="num-right">多變項 Adjusted OR (95% CI) ${termTip('or')}</th>
+                    <th class="num-right">多變項 p-value</th>
+                  </tr>
+                </thead>
+                <tbody>${bodyHtml}</tbody>
+              </table>
+            </div>
+            <div id="logFootnoteLive" class="footnote-note">
+              多變項羅吉斯迴歸模型（完整個案 N = ${res.multiN}，事件數 = ${res.multiEvents}）變數篩選標準：${esc(state.logCriteriaText)}
+            </div>
+          </div>`;
+        area.innerHTML = tbl;
+
+        const forestItems = res.tableRows
+          .filter(r => r.multi || r.uni)
+          .map(r => {
+            const src = r.multi || r.uni;
+            return { label: r.label, est: src.or, ciLow: src.ciLow, ciHigh: src.ciHigh, p: src.p };
+          });
+
+        const sigLog = res.tableRows.filter(r => r.multi && r.multi.p < 0.05);
+        const logZh = `以 ${yCol} = ${posVal} 為陽性結局進行多變項羅吉斯迴歸（N = ${res.multiN}，事件數 = ${res.multiEvents}${mi ? `，C-statistic = ${mi.cStat.toFixed(3)}，Nagelkerke R² = ${mi.nagelkerkeR2.toFixed(3)}，模型整體 p = ${StatsEngine.fmtPPlain(mi.lrP)}` : ''}）：${sigLog.length ? sigLog.map(r => `${r.label} 為獨立顯著因子（Adjusted OR = ${r.multi.or.toFixed(3)}, 95% CI: ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)}）`).join('；') : '所納入之多變項共變項均未達獨立顯著水準'}。`;
+        const logEn = `In multivariable logistic regression predicting ${yCol} = ${posVal} (N = ${res.multiN}, ${res.multiEvents} events${mi ? `; C-statistic = ${mi.cStat.toFixed(3)}, Nagelkerke R² = ${mi.nagelkerkeR2.toFixed(3)}, likelihood-ratio χ²(${mi.df}) = ${mi.lrChi2.toFixed(2)}, p = ${StatsEngine.fmtPPlain(mi.lrP)}` : ''}), ${sigLog.length ? sigLog.map(r => `${r.label} was independently associated with the outcome (adjusted OR = ${r.multi.or.toFixed(3)}, 95% CI ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)})`).join('; ') : 'none of the included covariates reached independent statistical significance'}.`;
+
+        mountActiveChart({
+          moduleTitle: `羅吉斯迴歸並排表與 OR 森林圖 (${yCol} = ${posVal})`,
+          subtitle: `多變項完整樣本 N = ${res.multiN} (陽性事件 = ${res.multiEvents}${mi ? `, AUC = ${mi.cStat.toFixed(3)}` : ''})`,
+          rationaleHtml: `<div class="advisor-box"><div class="advisor-title">多變項羅吉斯迴歸篩選準則</div><p class="advisor-text">${esc(state.logCriteriaText)}</p></div>`,
+          tablesHtml: tbl,
+          interpretation: logZh,
+          interpretationEn: logEn,
+          chartSpec: {
+            type: 'forest_hr',
+            nullVal: 1.0,
+            items: forestItems,
+            defaults: {
+              title: multiNames.length ? `Multivariable Logistic Regression — Adjusted Odds Ratios (${yCol})` : `Univariate Logistic Odds Ratios (${yCol})`,
+              subtitle: mi ? `N = ${mi.n}, Events = ${mi.events}, C-stat = ${mi.cStat.toFixed(3)}, Nagelkerke R² = ${mi.nagelkerkeR2.toFixed(3)}` : '',
+              xLabel: 'Odds Ratio (95% CI)',
+              yLabel: ''
             }
           }
         });
@@ -3466,6 +4005,15 @@ const App = (() => {
     applyValueLabels,
     clearValueLabels,
     resetColumnOverrides,
+    onFilterColChange,
+    addRowFilter,
+    removeRowFilter,
+    onCutoffColChange,
+    onCutoffModeChange,
+    createCutoffGroup,
+    removeDerivedGroup,
+    toggleOutlierExclusion,
+    resetDataPrep,
     loadSample,
     applyMissingStrategy,
     exportCurrentCSV,
@@ -3484,6 +4032,11 @@ const App = (() => {
     onRegYChange,
     onRegMultiToggle,
     onRegCriteriaInput,
+    onLogOutcomeChange,
+    onLogPosValChange,
+    onLogMultiToggle,
+    onLogCriteriaInput,
+    autoFilterLogMulti,
     runMedAAnalysis,
     selectMedBSub,
     toggleRiskMode,

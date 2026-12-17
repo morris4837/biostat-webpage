@@ -162,9 +162,63 @@
         </div>
       </div>
 
+      <div class="lp-card" id="dataPrepCard">
+        <div class="lp-card-title">
+          <span>資料前處理工坊：條件篩選、連續變數切分分組與離群值管理</span>
+          <div class="btn-group">
+            <span id="prepActiveBadge" class="prep-status-pill" style="display:none;"></span>
+            <button type="button" id="btnResetPrep" class="btn-lp btn-sm" style="display:none;" onclick="App.resetDataPrep()">重設全部篩選與衍生欄位</button>
+          </div>
+        </div>
+
+        <div class="prep-grid">
+          <!-- Subgroup Filter Builder -->
+          <div class="prep-box">
+            <div class="prep-box-title">① 條件篩選（次族群分析 Subgroup Filter）</div>
+            <div class="prep-controls-row">
+              <select id="fltCol" class="form-control" onchange="App.onFilterColChange()"></select>
+              <select id="fltOp" class="form-control" style="max-width:125px;">
+                <option value="eq">等於 (=)</option>
+                <option value="neq">不等於 (≠)</option>
+                <option value="gte">大於等於 (≥)</option>
+                <option value="gt">大於 (&gt;)</option>
+                <option value="lte">小於等於 (≤)</option>
+                <option value="lt">小於 (&lt;)</option>
+              </select>
+              <div id="fltValWrap" style="flex:1; min-width:120px;">
+                <input type="text" id="fltVal" class="form-control" placeholder="篩選值" />
+              </div>
+              <button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.addRowFilter()">＋ 加入篩選</button>
+            </div>
+            <div id="activeFilterChips" class="filter-chip-list"></div>
+          </div>
+
+          <!-- Cut-off Grouping Builder -->
+          <div class="prep-box">
+            <div class="prep-box-title">② 連續變數一鍵切分分組（Cut-off Grouping）</div>
+            <div class="prep-controls-row">
+              <select id="cutCol" class="form-control" onchange="App.onCutoffColChange()"></select>
+              <select id="cutMode" class="form-control" onchange="App.onCutoffModeChange()">
+                <option value="median">中位數切 2 組 (Low / High)</option>
+                <option value="custom">自訂切點切 2 組 (&lt; / ≥)</option>
+                <option value="tertile">三分位切 3 組 (T1 / T2 / T3)</option>
+                <option value="quartile">四分位切 4 組 (Q1–Q4)</option>
+              </select>
+            </div>
+            <div class="prep-controls-row" style="margin-top:8px;">
+              <input type="number" step="any" id="cutCustomVal" class="form-control" placeholder="自訂切點數值" style="display:none; max-width:130px;" />
+              <input type="text" id="cutNewColName" class="form-control" placeholder="新欄位名稱（自動產生）" />
+              <button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.createCutoffGroup()">✦ 產生分組欄位</button>
+            </div>
+            <div id="cutHintText" class="prep-hint"></div>
+            <div id="derivedGroupChips" class="filter-chip-list"></div>
+          </div>
+        </div>
+      </div>
+
       <div class="lp-card">
         <div class="lp-card-title">
-          <span>欄位型別微調、代碼標籤與描述統計總表 (Variable Profiler &amp; Normality Check)</span>
+          <span>欄位型別微調、代碼標籤、離群值偵測與描述統計總表 (Variable Profiler)</span>
           <div class="btn-group">
             <button id="btnResetColMeta" class="btn-lp btn-sm" style="display:none;" onclick="App.resetColumnOverrides()">重設型別與標籤</button>
             <button class="btn-lp btn-sm" onclick="App.copyTableFromContainer('columnProfileTable', '描述統計總表')">📋 複製表格 (Word)</button>
@@ -282,8 +336,9 @@
 
       <div class="subnav-bar">
         <button class="subnav-pill active" data-sub="km" onclick="App.selectMedASub('km')">A1. Kaplan-Meier 存活曲線＋風險人數表</button>
-        <button class="subnav-pill" data-sub="cox" onclick="App.selectMedASub('cox')">A2. Cox 迴歸（單變項 vs 多變項並排表＋HR 森林圖）</button>
-        <button class="subnav-pill" data-sub="multicorr" onclick="App.selectMedASub('multicorr')">A3. 相關矩陣熱圖、偏相關與多元線性迴歸並排表</button>
+        <button class="subnav-pill" data-sub="cox" onclick="App.selectMedASub('cox')">A2. Cox 迴歸（Crude vs Adjusted HR＋森林圖）</button>
+        <button class="subnav-pill" data-sub="multicorr" onclick="App.selectMedASub('multicorr')">A3. 相關矩陣熱圖、偏相關與多元線性迴歸</button>
+        <button class="subnav-pill" data-sub="logistic" onclick="App.selectMedASub('logistic')">A4. 羅吉斯迴歸（Crude vs Adjusted OR＋森林圖）</button>
       </div>
 
       <div class="grid-sidebar">

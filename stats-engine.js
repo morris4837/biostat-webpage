@@ -1297,6 +1297,196 @@ const StatsEngine = (() => {
     return { tableRows, multiN, multiEvents };
   }
 
+  /* -------------------- Medical Biostat A4: Multivariable Logistic Regression (Crude vs Adjusted OR) -------------------- */
+  function fitLogisticIRLS(yBin, Xmatrix) {
+    // Newton-Raphson / IRLS for binary logistic regression with explicit intercept
+    const n = yBin.length;
+    const p = Xmatrix[0].length;
+    const means = new Array(p).fill(0), sds = new Array(p).fill(0);
+    for (let j = 0; j < p; j++) {
+      const col = Xmatrix.map(r => r[j]);
+      means[j] = mean(col);
+      sds[j] = sd(col, 0) || 1;
+    }
+    // Z = [1, standardized x_1, ..., standardized x_p]
+    const Z = Xmatrix.map(r => [1, ...r.map((v, j) => (v - means[j]) / sds[j])]);
+    const k = p + 1;
+    const events = yBin.reduce((a, b) => a + b, 0);
+    const p0 = Math.min(0.9999, Math.max(0.0001, events / Math.max(1, n)));
+    let beta = new Array(k).fill(0);
+    beta[0] = Math.log(p0 / (1 - p0));
+
+    let H = Array.from({ length: k }, () => new Array(k).fill(0));
+    for (let iter = 0; iter < 40; iter++) {
+      const grad = new Array(k).fill(0);
+      H = Array.from({ length: k }, () => new Array(k).fill(0));
+
+      for (let i = 0; i < n; i++) {
+        let eta = 0;
+        for (let j = 0; j < k; j++) eta += Z[i][j] * beta[j];
+        eta = Math.max(-30, Math.min(30, eta));
+        const prob = 1 / (1 + Math.exp(-eta));
+        const diff = yBin[i] - prob;
+        const w = Math.max(1e-9, prob * (1 - prob));
+        for (let j = 0; j < k; j++) {
+          grad[j] += Z[i][j] * diff;
+          for (let l = j; l < k; l++) {
+            const val = w * Z[i][j] * Z[i][l];
+            H[j][l] += val;
+            if (l !== j) H[l][j] += val;
+          }
+        }
+      }
+      // Small ridge on slopes only for numerical stability against quasi-complete separation
+      for (let j = 1; j < k; j++) H[j][j] += 1e-7;
+      H[0][0] += 1e-10;
+
+      const step = solveLinearSystem(H, grad);
+      let maxStep = 0;
+      for (let j = 0; j < k; j++) {
+        const clipped = Math.max(-2.0, Math.min(2.0, step[j]));
+        beta[j] += clipped;
+        if (Math.abs(clipped) > maxStep) maxStep = Math.abs(clipped);
+      }
+      if (maxStep < 1e-7) break;
+    }
+
+    // Final probabilities, log-likelihood, and Hessian covariance
+    let logLik = 0;
+    const probs = new Array(n);
+    H = Array.from({ length: k }, () => new Array(k).fill(0));
+    for (let i = 0; i < n; i++) {
+      let eta = 0;
+      for (let j = 0; j < k; j++) eta += Z[i][j] * beta[j];
+      eta = Math.max(-30, Math.min(30, eta));
+      const prob = Math.min(1 - 1e-12, Math.max(1e-12, 1 / (1 + Math.exp(-eta))));
+      probs[i] = prob;
+      logLik += yBin[i] * Math.log(prob) + (1 - yBin[i]) * Math.log(1 - prob);
+      const w = Math.max(1e-9, prob * (1 - prob));
+      for (let j = 0; j < k; j++) {
+        for (let l = j; l < k; l++) {
+          const val = w * Z[i][j] * Z[i][l];
+          H[j][l] += val;
+          if (l !== j) H[l][j] += val;
+        }
+      }
+    }
+    for (let j = 1; j < k; j++) H[j][j] += 1e-7;
+    H[0][0] += 1e-10;
+    const covZ = invertMatrix(H);
+
+    // Back-transform slopes from standardized scale to original scale
+    const terms = [];
+    for (let j = 0; j < p; j++) {
+      const b = beta[j + 1] / sds[j];
+      const se = Math.sqrt(Math.max(EPS, covZ[j + 1][j + 1])) / sds[j];
+      const z = b / se;
+      const pVal = 2 * (1 - normCdf(Math.abs(z)));
+      const or = Math.exp(Math.max(-20, Math.min(20, b)));
+      const ciLow = Math.exp(Math.max(-20, Math.min(20, b - 1.959964 * se)));
+      const ciHigh = Math.exp(Math.max(-20, Math.min(20, b + 1.959964 * se)));
+      terms.push({ coef: b, se, z, p: pVal, or, ciLow, ciHigh, n, events });
+    }
+
+    // Model fit statistics (Null LL, LR Chi2, McFadden & Nagelkerke R2, AIC, C-statistic/AUC)
+    const nullLogLik = events * Math.log(p0) + (n - events) * Math.log(1 - p0);
+    const lrChi2 = Math.max(0, 2 * (logLik - nullLogLik));
+    const lrP = chi2UpperP(lrChi2, p);
+    const mcfaddenR2 = Math.abs(nullLogLik) > EPS ? Math.max(0, 1 - logLik / nullLogLik) : 0;
+    const coxSnellR2 = 1 - Math.exp((2 / n) * (nullLogLik - logLik));
+    const maxR2 = 1 - Math.exp((2 / n) * nullLogLik);
+    const nagelkerkeR2 = maxR2 > EPS ? Math.min(1, Math.max(0, coxSnellR2 / maxR2)) : 0;
+    const aic = 2 * k - 2 * logLik;
+
+    // Concordance C-statistic (AUC) via pairwise rank comparison
+    const posP = [], negP = [];
+    for (let i = 0; i < n; i++) {
+      if (yBin[i] === 1) posP.push(probs[i]);
+      else negP.push(probs[i]);
+    }
+    let conc = 0;
+    for (const pp of posP) {
+      for (const np of negP) {
+        if (pp > np) conc += 1;
+        else if (pp === np) conc += 0.5;
+      }
+    }
+    const cStat = (posP.length && negP.length) ? conc / (posP.length * negP.length) : 0.5;
+
+    return {
+      terms,
+      modelInfo: { n, events, logLik, nullLogLik, lrChi2, df: p, lrP, mcfaddenR2, nagelkerkeR2, aic, cStat }
+    };
+  }
+
+  function logisticUniMultiPipeline(rows, outcomeCol, positiveVal, candidateColDefs, selectedMultiCols) {
+    const allTerms = encodeCovariateColumns(rows, candidateColDefs);
+    if (!allTerms.length) throw new Error('請至少選擇 1 個預測因子。');
+
+    const parseY = r => {
+      const v = r[outcomeCol];
+      if (isBlank(v)) return NaN;
+      return String(v).trim() === String(positiveVal).trim() ? 1 : 0;
+    };
+
+    // Univariate Logistic Regression per sourceCol
+    const uniByKey = {};
+    for (const cd of candidateColDefs) {
+      const colTerms = allTerms.filter(t => t.sourceCol === cd.col);
+      if (!colTerms.length) continue;
+      const valid = [];
+      for (const r of rows) {
+        const y = parseY(r);
+        const xs = colTerms.map(tm => tm.extract(r));
+        if ((y === 0 || y === 1) && xs.every(Number.isFinite)) {
+          valid.push({ y, xs });
+        }
+      }
+      const ev = valid.reduce((a, v) => a + v.y, 0);
+      if (valid.length >= 8 && ev >= 2 && ev <= valid.length - 2) {
+        const fit = fitLogisticIRLS(valid.map(v => v.y), valid.map(v => v.xs));
+        colTerms.forEach((tm, idx) => { uniByKey[tm.key] = fit.terms[idx]; });
+      }
+    }
+
+    // Multivariable Logistic Regression on selectedMultiCols
+    const multiTerms = allTerms.filter(t => selectedMultiCols.includes(t.sourceCol));
+    const multiByKey = {};
+    let modelInfo = null;
+    if (multiTerms.length > 0) {
+      const validM = [];
+      for (const r of rows) {
+        const y = parseY(r);
+        const xs = multiTerms.map(tm => tm.extract(r));
+        if ((y === 0 || y === 1) && xs.every(Number.isFinite)) {
+          validM.push({ y, xs });
+        }
+      }
+      const evM = validM.reduce((a, v) => a + v.y, 0);
+      if (validM.length >= multiTerms.length + 6 && evM >= 2 && evM <= validM.length - 2) {
+        const fitM = fitLogisticIRLS(validM.map(v => v.y), validM.map(v => v.xs));
+        multiTerms.forEach((tm, idx) => { multiByKey[tm.key] = fitM.terms[idx]; });
+        modelInfo = fitM.modelInfo;
+      }
+    }
+
+    const tableRows = allTerms.map(tm => ({
+      key: tm.key,
+      sourceCol: tm.sourceCol,
+      label: tm.label,
+      inMulti: selectedMultiCols.includes(tm.sourceCol),
+      uni: uniByKey[tm.key] || null,
+      multi: multiByKey[tm.key] || null
+    }));
+
+    return {
+      tableRows,
+      modelInfo,
+      multiN: modelInfo ? modelInfo.n : 0,
+      multiEvents: modelInfo ? modelInfo.events : 0
+    };
+  }
+
   /* -------------------- Medical Biostat A3: Correlation Matrix, Partial Correlation & Multiple Linear Regression -------------------- */
   function correlationMatrixAndMultiReg(rows, yCol, xCols, multiSelectedCols, method = 'auto') {
     const allCols = [yCol, ...xCols.filter(c => c !== yCol)];
@@ -1736,7 +1926,7 @@ const StatsEngine = (() => {
     oneSampleTests, twoIndependentTests, pairedTwoTests,
     multiIndependentTests, repeatedMeasuresTests,
     correlationPairTest, contingencyTests,
-    parseEventBinary, kaplanMeierAnalysis, coxUniMultiPipeline,
+    parseEventBinary, kaplanMeierAnalysis, coxUniMultiPipeline, logisticUniMultiPipeline,
     correlationMatrixAndMultiReg,
     riskTable2x2, diagnosticRocAnalysis, sampleSizePowerCalc,
     fmtPPlain, niceTickStep

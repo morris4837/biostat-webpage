@@ -1637,6 +1637,154 @@ select.form-control {
   margin-top: 3px;
 }
 
+/* Data Prep Workshop (Subgroup Filters, Cut-off Grouping & Outlier Badges) */
+.prep-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 960px) {
+  .prep-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.prep-box {
+  padding: 14px 16px;
+  background: var(--lp-surface-elevated);
+  border: 1px solid var(--lp-border);
+  border-radius: var(--radius-sm);
+}
+
+.prep-box-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--lp-kummel);
+  margin-bottom: 10px;
+}
+
+.prep-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prep-controls-row > select,
+.prep-controls-row > input {
+  flex: 1;
+  min-width: 110px;
+}
+
+.prep-hint {
+  font-size: 0.74rem;
+  color: var(--lp-taupe);
+  margin-top: 7px;
+}
+
+.prep-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--lp-kummel);
+  background: var(--lp-kummel-soft);
+  border: 1px solid var(--lp-vicuna);
+  border-radius: 99px;
+}
+
+.filter-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  background: var(--lp-surface);
+  border: 1px solid var(--lp-vicuna);
+  border-left: 3px solid var(--lp-kummel);
+  border-radius: 2px;
+  font-size: 0.76rem;
+  color: var(--lp-ink);
+}
+
+.filter-chip.derived-chip {
+  border-left-color: var(--lp-sage);
+}
+
+.filter-chip button {
+  border: none;
+  background: transparent;
+  color: var(--lp-taupe);
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+}
+
+.filter-chip button:hover {
+  color: var(--lp-burgundy);
+}
+
+.outlier-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.outlier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 2px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  background: rgba(130, 47, 47, 0.12);
+  color: var(--lp-burgundy);
+  border: 1px solid rgba(130, 47, 47, 0.35);
+  white-space: nowrap;
+}
+
+.outlier-badge.is-excluded {
+  background: var(--lp-sage-soft);
+  color: var(--lp-sage);
+  border-color: var(--lp-sage);
+}
+
+.outlier-ok {
+  font-size: 0.75rem;
+  color: var(--lp-taupe);
+}
+
+.btn-outlier-toggle {
+  padding: 2px 7px;
+  font-size: 0.7rem;
+  font-family: var(--font-sans);
+  border-radius: 2px;
+  border: 1px solid var(--lp-border-strong);
+  background: var(--lp-surface-elevated);
+  color: var(--lp-ink-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: var(--transition);
+}
+
+.btn-outlier-toggle:hover,
+.btn-outlier-toggle.active {
+  border-color: var(--lp-kummel);
+  background: var(--lp-kummel-soft);
+  color: var(--lp-kummel);
+}
+
 /* Report Vault Custom Batch Export Toolbar & Card Checkboxes */
 .vault-batch-bar {
   display: flex;
