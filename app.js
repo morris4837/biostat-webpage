@@ -5,6 +5,147 @@
 const App = (() => {
   const VAULT_KEY = 'atelier_biostat_vault_v1';
 
+  const STAT_GLOSSARY = {
+    shapiro: {
+      title: "Shapiro-Wilk / Shapiro-Francia 常態性檢定",
+      body: "檢驗連續數值是否近似常態分佈。p ≥ 0.05 代表近似常態，適合有母數檢定（t 檢定 / ANOVA）；p < 0.05 代表資料偏態，建議改用無母數檢定（Mann-Whitney / Kruskal-Wallis）。"
+    },
+    levene: {
+      title: "Levene 變異數同質性檢定",
+      body: "檢驗各組資料的離散程度（變異數）是否相等。p ≥ 0.05 可用經典 Student t / 單因子 ANOVA；若 p < 0.05 代表變異數不齊，建議改用 Welch t / Welch ANOVA。"
+    },
+    cohen_d: {
+      title: "效果量 (Cohen's d / r / η²)",
+      body: "衡量差異的「實際幅度」，不受樣本數大小膨脹影響。一般參考：Cohen's d 約 0.2 小、0.5 中、0.8 以上為大效果量；ANOVA η² ≥ 0.14 為大效果量。"
+    },
+    posthoc: {
+      title: "事後兩兩比較 (Tukey / Bonferroni / Dunn)",
+      body: "當三組以上整體檢定達顯著（p < 0.05）時，用來找出「究竟是哪兩組之間有差異」，並自動校正多重比較誤差，避免偽陽性。"
+    },
+    cramers_v: {
+      title: "Cramér's V 類別關聯強度",
+      body: "衡量兩個類別變數列聯表的關聯強度（範圍 0–1）。0.1 左右為弱關聯、0.3 為中等、0.5 以上為強關聯。"
+    },
+    logrank: {
+      title: "Log-Rank (Mantel-Cox) 存活曲線檢定",
+      body: "比較兩組或多組 Kaplan-Meier 存活曲線整體是否具統計顯著差異，並自動將追蹤期間失訪或未發病之設限 (Censored) 個案納入計算。"
+    },
+    hr: {
+      title: "風險比 (Hazard Ratio, HR)",
+      body: "Cox 比例風險迴歸核心指標。HR = 1 表無差異；HR > 1 表該因子會提高事件（死亡／復發）風險；HR < 1 表具保護作用。若 95% CI 不包含 1 即達顯著。"
+    },
+    partial_r: {
+      title: "偏相關係數 (Partial r)",
+      body: "在統計上「扣除（控制）其他勾選共變項的干擾」之後，自變數 X 與依變數 Y 之間純粹的線性關聯強度。"
+    },
+    rr: {
+      title: "相對風險 (Relative Risk, RR)",
+      body: "暴露組發病率 ÷ 非暴露組發病率（適用於世代研究或隨機對照試驗）。RR > 1 代表風險上升；RR < 1 代表具保護效果。"
+    },
+    or: {
+      title: "勝算比 (Odds Ratio, OR)",
+      body: "暴露組發病勝算 ÷ 非暴露組發病勝算（適用於病例對照研究與羅吉斯迴歸）；當事件發生率較低（< 10%）時，OR 數值近似 RR。"
+    },
+    rd: {
+      title: "風險差 (Risk Difference, RD / ARR)",
+      body: "暴露組與非暴露組事件發生率的絕對差值，直接反映每 100 位受試者增加或減少多少例事件。"
+    },
+    nnt: {
+      title: "需治療／致害人數 (NNT / NNH)",
+      body: "NNT = 1 / |ARR|，代表「平均需治療多少位病人，才能多預防 1 例不良事件」（數字越小療效越強）；若暴露使風險上升則稱為 NNH（需致害人數）。"
+    },
+    auc: {
+      title: "ROC 曲線下面積 (AUC)",
+      body: "衡量診斷指標區分陽性與陰性個案的整體準確度：0.5 等同隨機猜測、0.7–0.8 可接受、0.8–0.9 優良、0.9 以上極佳。"
+    },
+    youden: {
+      title: "Youden's J 最佳診斷切點",
+      body: "計算公式 J = 敏感度 + 特異度 − 1（範圍 0–1）。最大化 Youden's J 的數值即為同時兼顧敏感度與特異度的最佳門檻切點。"
+    },
+    ppv_npv: {
+      title: "陽性／陰性預測值 (PPV / NPV)",
+      body: "PPV 為檢驗呈陽性者實際患病的機率；NPV 為檢驗呈陰性者實際未患病的機率。兩者皆會隨族群疾病盛行率而改變。"
+    },
+    lr: {
+      title: "似然比 (Likelihood Ratio, LR+ / LR−)",
+      body: "不受盛行率影響的診斷力指標。LR+ 越大（如 > 5 或 > 10）越有力支持確診；LR− 越小（如 < 0.2 或 < 0.1）越有力排除疾病。"
+    },
+    power: {
+      title: "統計檢定力 (Statistical Power, 1 − β)",
+      body: "當組間真實存在差異時，研究能成功檢出顯著結果（避免偽陰性）的機率；臨床研究與 IRB 計畫書通常要求目標檢定力 ≥ 80%（0.80）。"
+    }
+  };
+
+  function termTip(key) {
+    if (!STAT_GLOSSARY[key]) return '';
+    return `<button type="button" class="term-help no-print" data-term="${key}" aria-label="查看統計術語說明">?</button>`;
+  }
+
+  function setupTermTooltips() {
+    const tip = document.getElementById('lpTermTooltip');
+    if (!tip) return;
+    let activeEl = null;
+
+    function positionAndShow(target) {
+      const info = STAT_GLOSSARY[target.dataset.term];
+      if (!info) return;
+      activeEl = target;
+      tip.innerHTML = `<div class="term-tooltip-title">${esc(info.title)}</div><div class="term-tooltip-body">${esc(info.body)}</div>`;
+      tip.classList.add('show');
+      tip.setAttribute('aria-hidden', 'false');
+
+      const rect = target.getBoundingClientRect();
+      const tw = tip.offsetWidth || 290;
+      const th = tip.offsetHeight || 88;
+      let left = rect.left + rect.width / 2 - tw / 2;
+      left = Math.max(12, Math.min(window.innerWidth - tw - 12, left));
+      let top = rect.top - th - 10;
+      if (top < 12) top = rect.bottom + 10;
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(top)}px`;
+    }
+
+    function hideTip() {
+      activeEl = null;
+      tip.classList.remove('show');
+      tip.setAttribute('aria-hidden', 'true');
+    }
+
+    document.addEventListener('mouseover', e => {
+      const btn = e.target.closest('.term-help');
+      if (btn) positionAndShow(btn);
+    });
+    document.addEventListener('mouseout', e => {
+      const btn = e.target.closest('.term-help');
+      if (btn && btn === activeEl) hideTip();
+    });
+    document.addEventListener('focusin', e => {
+      const btn = e.target.closest('.term-help');
+      if (btn) positionAndShow(btn);
+    });
+    document.addEventListener('focusout', e => {
+      const btn = e.target.closest('.term-help');
+      if (btn && btn === activeEl) hideTip();
+    });
+    document.addEventListener('click', e => {
+      const btn = e.target.closest('.term-help');
+      if (btn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeEl === btn && tip.classList.contains('show')) hideTip();
+        else positionAndShow(btn);
+      } else if (activeEl) {
+        hideTip();
+      }
+    });
+    window.addEventListener('scroll', () => { if (activeEl) hideTip(); }, { passive: true });
+  }
+
+  function goToStep(tabId) {
+    switchTab(tabId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   const state = {
     activeTab: 'data',
     datasetName: '',
@@ -49,6 +190,7 @@ const App = (() => {
     loadVaultFromStorage();
     setupDragAndDrop();
     setupGlobalPasteHandler();
+    setupTermTooltips();
     checkPythonBackend();
     loadSample('clinical_master', true);
   }
@@ -701,7 +843,7 @@ const App = (() => {
         <thead>
           <tr>
             <th>欄位名稱</th><th>欄位型別（可手動切換）</th><th class="num-right">有效 N</th><th class="num-right">缺失 N (%)</th>
-            <th>描述統計摘要（Mean±SD / Median(IQR) / 類別分佈）</th><th>常態性診斷 (Shapiro W')</th>
+            <th>描述統計摘要（Mean±SD / Median(IQR) / 類別分佈）</th><th>常態性診斷 (Shapiro W') ${termTip('shapiro')}</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
@@ -750,7 +892,7 @@ const App = (() => {
       span.textContent = sel.options[sel.selectedIndex]?.text || sel.value || '';
       sel.replaceWith(span);
     });
-    clone.querySelectorAll('button, .type-manual-tag').forEach(el => el.remove());
+    clone.querySelectorAll('button, .type-manual-tag, .term-help').forEach(el => el.remove());
     pushToVault({
       moduleTitle: '資料集欄位辨識與基線描述統計總表 (Table 1 Profile)',
       subtitle: `${state.datasetName} (N = ${state.rows.length})`,
@@ -1300,7 +1442,7 @@ const App = (() => {
             ${dec.html}
             <div class="table-scroll">
               <table class="lp-table">
-                <thead><tr><th>檢定類別</th><th>檢定方法</th><th class="num-right">樣本數 N</th><th class="num-right">Mean±SD / Median(IQR)</th><th class="num-right">檢定統計量</th><th class="num-right">p-value</th><th class="num-right">效果量</th></tr></thead>
+                <thead><tr><th>檢定類別</th><th>檢定方法</th><th class="num-right">樣本數 N</th><th class="num-right">Mean±SD / Median(IQR)</th><th class="num-right">檢定統計量</th><th class="num-right">p-value</th><th class="num-right">效果量 ${termTip('cohen_d')}</th></tr></thead>
                 <tbody>
                   <tr style="${dec.finalChoice === 'parametric' ? 'background:var(--lp-kummel-soft);' : ''}">
                     <td><span class="badge badge-param">有母數</span></td><td>${res.parametric.name}</td>
@@ -1379,13 +1521,13 @@ const App = (() => {
             ${dec.html}
             <div class="table-scroll">
               <table class="lp-table">
-                <thead><tr><th>組別</th><th class="num-right">N</th><th class="num-right">Mean ± SD</th><th class="num-right">95% CI of Mean</th><th class="num-right">Median (IQR)</th><th class="num-right">常態性 p</th></tr></thead>
+                <thead><tr><th>組別</th><th class="num-right">N</th><th class="num-right">Mean ± SD</th><th class="num-right">95% CI of Mean</th><th class="num-right">Median (IQR)</th><th class="num-right">常態性 p ${termTip('shapiro')}</th></tr></thead>
                 <tbody>${descRows}</tbody>
               </table>
             </div>
             <div class="table-scroll" style="margin-top:14px;">
               <table class="lp-table">
-                <thead><tr><th>檢定家族</th><th>檢定方法（Levene F=${res.levene.F.toFixed(3)}, p=${StatsEngine.fmtPPlain(res.levene.p)}）</th><th class="num-right">統計量</th><th class="num-right">自由度 df</th><th class="num-right">平均差 / 等級效應 (95% CI)</th><th class="num-right">p-value</th></tr></thead>
+                <thead><tr><th>檢定家族</th><th>檢定方法（Levene F=${res.levene.F.toFixed(3)}, p=${StatsEngine.fmtPPlain(res.levene.p)}）${termTip('levene')}</th><th class="num-right">統計量</th><th class="num-right">自由度 df</th><th class="num-right">平均差 / 等級效應 (95% CI) ${termTip('cohen_d')}</th><th class="num-right">p-value</th></tr></thead>
                 <tbody>
                   <tr style="${dec.finalChoice === 'parametric' && res.equalVar ? 'background:var(--lp-kummel-soft);' : ''}">
                     <td><span class="badge badge-param">有母數</span></td><td>${res.student.name}</td>
@@ -1469,7 +1611,7 @@ const App = (() => {
             </div>
             <div class="table-scroll" style="margin-top:14px;">
               <table class="lp-table">
-                <thead><tr><th>檢定家族</th><th>檢定方法</th><th class="num-right">統計量</th><th class="num-right">差值 95% CI / 效果量</th><th class="num-right">p-value</th></tr></thead>
+                <thead><tr><th>檢定家族</th><th>檢定方法</th><th class="num-right">統計量</th><th class="num-right">差值 95% CI / 效果量 ${termTip('cohen_d')}</th><th class="num-right">p-value</th></tr></thead>
                 <tbody>
                   <tr style="${dec.finalChoice === 'parametric' ? 'background:var(--lp-kummel-soft);' : ''}">
                     <td><span class="badge badge-param">有母數</span></td><td>${res.parametric.name}</td>
@@ -1565,13 +1707,13 @@ const App = (() => {
             ${dec.html}
             <div class="table-scroll">
               <table class="lp-table">
-                <thead><tr><th>組別</th><th class="num-right">N</th><th class="num-right">Mean ± SD</th><th class="num-right">Median (IQR)</th><th class="num-right">常態性 p</th></tr></thead>
+                <thead><tr><th>組別</th><th class="num-right">N</th><th class="num-right">Mean ± SD</th><th class="num-right">Median (IQR)</th><th class="num-right">常態性 p ${termTip('shapiro')}</th></tr></thead>
                 <tbody>${descRows}</tbody>
               </table>
             </div>
             <div class="table-scroll" style="margin-top:14px;">
               <table class="lp-table">
-                <thead><tr><th>檢定家族</th><th>整體檢定方法（Levene p=${StatsEngine.fmtPPlain(res.levene.p)}）</th><th class="num-right">統計量</th><th class="num-right">自由度 df</th><th class="num-right">效果量</th><th class="num-right">p-value</th></tr></thead>
+                <thead><tr><th>檢定家族</th><th>整體檢定方法（Levene p=${StatsEngine.fmtPPlain(res.levene.p)}）${termTip('levene')}</th><th class="num-right">統計量</th><th class="num-right">自由度 df</th><th class="num-right">效果量 ${termTip('cohen_d')}</th><th class="num-right">p-value</th></tr></thead>
                 <tbody>
                   <tr style="${dec.finalChoice === 'parametric' && res.equalVar ? 'background:var(--lp-kummel-soft);' : ''}">
                     <td><span class="badge badge-param">有母數</span></td><td>單因子變異數分析 (One-Way ANOVA)</td>
@@ -1591,14 +1733,14 @@ const App = (() => {
                 </tbody>
               </table>
             </div>
-            <h4 style="font-family:var(--font-serif); margin:16px 0 6px;">事後兩兩比較（有母數：Tukey HSD / Bonferroni / Šidák）</h4>
+            <h4 style="font-family:var(--font-serif); margin:16px 0 6px;">事後兩兩比較（有母數：Tukey HSD / Bonferroni / Šidák）${termTip('posthoc')}</h4>
             <div class="table-scroll">
               <table class="lp-table">
                 <thead><tr><th>比較組別</th><th class="num-right">平均差</th><th class="num-right">Studentized q</th><th class="num-right">Tukey HSD p</th><th class="num-right">Bonferroni p</th><th class="num-right">Šidák p</th></tr></thead>
                 <tbody>${phParamRows}</tbody>
               </table>
             </div>
-            <h4 style="font-family:var(--font-serif); margin:16px 0 6px;">事後兩兩比較（無母數：Dunn 檢定＋Bonferroni 校正）</h4>
+            <h4 style="font-family:var(--font-serif); margin:16px 0 6px;">事後兩兩比較（無母數：Dunn 檢定＋Bonferroni 校正）${termTip('posthoc')}</h4>
             <div class="table-scroll">
               <table class="lp-table">
                 <thead><tr><th>比較組別</th><th class="num-right">平均等級差</th><th class="num-right">Dunn z</th><th class="num-right">未校正 p</th><th class="num-right">Bonferroni 校正 p</th></tr></thead>
@@ -1668,7 +1810,7 @@ const App = (() => {
             </div>
             <div class="table-scroll" style="margin-top:14px;">
               <table class="lp-table">
-                <thead><tr><th>檢定家族</th><th>檢定方法</th><th class="num-right">統計量</th><th class="num-right">自由度 df</th><th class="num-right">效果量</th><th class="num-right">p-value</th></tr></thead>
+                <thead><tr><th>檢定家族</th><th>檢定方法</th><th class="num-right">統計量</th><th class="num-right">自由度 df</th><th class="num-right">效果量 ${termTip('cohen_d')}</th><th class="num-right">p-value</th></tr></thead>
                 <tbody>
                   <tr style="${dec.finalChoice === 'parametric' ? 'background:var(--lp-kummel-soft);' : ''}">
                     <td><span class="badge badge-param">有母數</span></td><td>重複測量單因子 ANOVA</td>
@@ -1812,7 +1954,7 @@ const App = (() => {
             </div>
             <div class="table-scroll" style="margin-top:14px;">
               <table class="lp-table">
-                <thead><tr><th>檢定家族</th><th>檢定方法</th><th class="num-right">統計量</th><th class="num-right">自由度 / 效應值</th><th class="num-right">雙尾 p-value</th></tr></thead>
+                <thead><tr><th>檢定家族</th><th>檢定方法</th><th class="num-right">統計量</th><th class="num-right">自由度 / 效應值 ${termTip('cramers_v')}</th><th class="num-right">雙尾 p-value</th></tr></thead>
                 <tbody>
                   <tr style="${dec.finalChoice === 'parametric' ? 'background:var(--lp-kummel-soft);' : ''}">
                     <td><span class="badge badge-param">大樣本卡方</span></td><td>Pearson 卡方檢定 (最小期望值 = ${res.minExpected.toFixed(2)})</td>
@@ -2065,7 +2207,7 @@ const App = (() => {
           </div>`;
 
         const lrBanner = res.logRank
-          ? `<div class="advisor-box"><div class="advisor-title">Log-Rank (Mantel-Cox) 組間存活曲線檢定</div><p class="advisor-text">χ² = <strong>${res.logRank.chi2.toFixed(3)}</strong>, df = ${res.logRank.df}, p = <strong>${StatsEngine.fmtPPlain(res.logRank.p)}</strong>（${res.logRank.p < 0.05 ? '各組存活曲線具統計顯著差異' : '各組存活曲線未達統計顯著差異'}）。</p></div>`
+          ? `<div class="advisor-box"><div class="advisor-title"><span>Log-Rank (Mantel-Cox) 組間存活曲線檢定 ${termTip('logrank')}</span></div><p class="advisor-text">χ² = <strong>${res.logRank.chi2.toFixed(3)}</strong>, df = ${res.logRank.df}, p = <strong>${StatsEngine.fmtPPlain(res.logRank.p)}</strong>（${res.logRank.p < 0.05 ? '各組存活曲線具統計顯著差異' : '各組存活曲線未達統計顯著差異'}）。</p></div>`
           : '';
 
         const tbl = `
@@ -2150,9 +2292,9 @@ const App = (() => {
                 <thead>
                   <tr>
                     <th>預測因子 (Predictor / Contrast)</th>
-                    <th class="num-right">單變項 Crude HR (95% CI)</th>
+                    <th class="num-right">單變項 Crude HR (95% CI) ${termTip('hr')}</th>
                     <th class="num-right">單變項 p-value</th>
-                    <th class="num-right">多變項 Adjusted HR (95% CI)</th>
+                    <th class="num-right">多變項 Adjusted HR (95% CI) ${termTip('hr')}</th>
                     <th class="num-right">多變項 p-value</th>
                   </tr>
                 </thead>
@@ -2238,7 +2380,7 @@ const App = (() => {
                   <tr>
                     <th>自變數 X</th>
                     <th class="num-right">單變項相關 ${res.method === 'pearson' ? 'r' : 'ρ'} (95% CI)</th>
-                    <th class="num-right">偏相關 Partial r (控制其他勾選因子)</th>
+                    <th class="num-right">偏相關 Partial r (控制其他勾選因子) ${termTip('partial_r')}</th>
                     <th class="num-right">單變項 Crude β (95% CI)</th>
                     <th class="num-right">多變項 Adjusted β (95% CI)</th>
                     <th class="num-right">多變項 p</th>
@@ -2367,7 +2509,7 @@ const App = (() => {
         </div>
         <div class="form-row-3">
           <div class="form-group"><label class="form-label">型一誤差 α</label><input type="number" step="0.01" id="pwAlpha" class="form-control" value="0.05" oninput="App.runMedBAnalysis()" /></div>
-          <div class="form-group"><label class="form-label">目標檢定力 (1-β)</label><input type="number" step="0.05" id="pwPower" class="form-control" value="0.80" oninput="App.runMedBAnalysis()" /></div>
+          <div class="form-group"><label class="form-label">目標檢定力 (1-β) ${termTip('power')}</label><input type="number" step="0.05" id="pwPower" class="form-control" value="0.80" oninput="App.runMedBAnalysis()" /></div>
           <div class="form-group"><label class="form-label">組間比 N₂/N₁</label><input type="number" step="0.5" id="pwRatio" class="form-control" value="1.0" oninput="App.runMedBAnalysis()" /></div>
         </div>
       `;
@@ -2427,10 +2569,10 @@ const App = (() => {
           <div class="lp-card">
             <div class="lp-card-title"><span>2×2 流行病學與臨床試驗風險指標 (N = ${res.N})</span></div>
             <div class="kpi-grid">
-              <div class="kpi-tile"><div class="kpi-label">相對風險 (RR)</div><div class="kpi-value">${res.rr.val.toFixed(3)}</div><div class="kpi-sub">95% CI: ${res.rr.ciLow.toFixed(2)}–${res.rr.ciHigh.toFixed(2)}</div></div>
-              <div class="kpi-tile"><div class="kpi-label">勝算比 (OR)</div><div class="kpi-value">${res.or.val.toFixed(3)}</div><div class="kpi-sub">95% CI: ${res.or.ciLow.toFixed(2)}–${res.or.ciHigh.toFixed(2)}</div></div>
-              <div class="kpi-tile"><div class="kpi-label">風險差 (RD / ARR)</div><div class="kpi-value">${(res.rd.val * 100).toFixed(2)}%</div><div class="kpi-sub">95% CI: ${(res.rd.ciLow * 100).toFixed(1)}% to ${(res.rd.ciHigh * 100).toFixed(1)}%</div></div>
-              <div class="kpi-tile"><div class="kpi-label">${res.nnt.type}</div><div class="kpi-value">${Number.isFinite(res.nnt.val) ? res.nnt.val.toFixed(1) : '∞'}</div><div class="kpi-sub">95% CI: ${res.nnt.ciText}</div></div>
+              <div class="kpi-tile"><div class="kpi-label">相對風險 (RR) ${termTip('rr')}</div><div class="kpi-value">${res.rr.val.toFixed(3)}</div><div class="kpi-sub">95% CI: ${res.rr.ciLow.toFixed(2)}–${res.rr.ciHigh.toFixed(2)}</div></div>
+              <div class="kpi-tile"><div class="kpi-label">勝算比 (OR) ${termTip('or')}</div><div class="kpi-value">${res.or.val.toFixed(3)}</div><div class="kpi-sub">95% CI: ${res.or.ciLow.toFixed(2)}–${res.or.ciHigh.toFixed(2)}</div></div>
+              <div class="kpi-tile"><div class="kpi-label">風險差 (RD / ARR) ${termTip('rd')}</div><div class="kpi-value">${(res.rd.val * 100).toFixed(2)}%</div><div class="kpi-sub">95% CI: ${(res.rd.ciLow * 100).toFixed(1)}% to ${(res.rd.ciHigh * 100).toFixed(1)}%</div></div>
+              <div class="kpi-tile"><div class="kpi-label">${res.nnt.type} ${termTip('nnt')}</div><div class="kpi-value">${Number.isFinite(res.nnt.val) ? res.nnt.val.toFixed(1) : '∞'}</div><div class="kpi-sub">95% CI: ${res.nnt.ciText}</div></div>
             </div>
             <div class="table-scroll">
               <table class="lp-table">
@@ -2476,14 +2618,14 @@ const App = (() => {
           <div class="lp-card">
             <div class="lp-card-title"><span>診斷檢測評估與 ROC 曲線分析：${esc(sCol)} → ${esc(oCol)}</span></div>
             <div class="kpi-grid">
-              <div class="kpi-tile"><div class="kpi-label">AUC (曲線下面積)</div><div class="kpi-value">${res.auc.toFixed(3)}</div><div class="kpi-sub">95% CI: ${res.aucLow.toFixed(3)}–${res.aucHigh.toFixed(3)} (p=${StatsEngine.fmtPPlain(res.pAuc)})</div></div>
-              <div class="kpi-tile"><div class="kpi-label">最佳 Youden 切點</div><div class="kpi-value">${m.cutoff.toFixed(2)}</div><div class="kpi-sub">Youden's J = ${m.youden.toFixed(3)}</div></div>
+              <div class="kpi-tile"><div class="kpi-label">AUC (曲線下面積) ${termTip('auc')}</div><div class="kpi-value">${res.auc.toFixed(3)}</div><div class="kpi-sub">95% CI: ${res.aucLow.toFixed(3)}–${res.aucHigh.toFixed(3)} (p=${StatsEngine.fmtPPlain(res.pAuc)})</div></div>
+              <div class="kpi-tile"><div class="kpi-label">最佳 Youden 切點 ${termTip('youden')}</div><div class="kpi-value">${m.cutoff.toFixed(2)}</div><div class="kpi-sub">Youden's J = ${m.youden.toFixed(3)}</div></div>
               <div class="kpi-tile"><div class="kpi-label">敏感度 / 特異度</div><div class="kpi-value">${(m.sens * 100).toFixed(1)}% / ${(m.spec * 100).toFixed(1)}%</div><div class="kpi-sub">Sensitivity / Specificity</div></div>
-              <div class="kpi-tile"><div class="kpi-label">陽性 / 陰性預測值</div><div class="kpi-value">${(m.ppv * 100).toFixed(1)}% / ${(m.npv * 100).toFixed(1)}%</div><div class="kpi-sub">PPV / NPV (Acc ${(m.acc * 100).toFixed(1)}%)</div></div>
+              <div class="kpi-tile"><div class="kpi-label">陽性 / 陰性預測值 ${termTip('ppv_npv')}</div><div class="kpi-value">${(m.ppv * 100).toFixed(1)}% / ${(m.npv * 100).toFixed(1)}%</div><div class="kpi-sub">PPV / NPV (Acc ${(m.acc * 100).toFixed(1)}%)</div></div>
             </div>
             <div class="table-scroll">
               <table class="lp-table">
-                <thead><tr><th>切點 (${res.higherIsPositive ? '≥' : '≤'} ${m.cutoff.toFixed(2)})</th><th class="num-right">TP (真陽)</th><th class="num-right">FP (偽陽)</th><th class="num-right">FN (偽陰)</th><th class="num-right">TN (真陰)</th><th class="num-right">LR+</th><th class="num-right">LR−</th></tr></thead>
+                <thead><tr><th>切點 (${res.higherIsPositive ? '≥' : '≤'} ${m.cutoff.toFixed(2)})</th><th class="num-right">TP (真陽)</th><th class="num-right">FP (偽陽)</th><th class="num-right">FN (偽陰)</th><th class="num-right">TN (真陰)</th><th class="num-right">LR+ ${termTip('lr')}</th><th class="num-right">LR−</th></tr></thead>
                 <tbody>
                   <tr><td><strong>診斷表現明細</strong></td><td class="num-right">${m.tp}</td><td class="num-right">${m.fp}</td><td class="num-right">${m.fn}</td><td class="num-right">${m.tn}</td><td class="num-right">${Number.isFinite(m.lrPlus) ? m.lrPlus.toFixed(2) : '∞'}</td><td class="num-right">${m.lrMinus.toFixed(3)}</td></tr>
                 </tbody>
@@ -2532,7 +2674,7 @@ const App = (() => {
               <div class="kpi-tile"><div class="kpi-label">第一組所需樣本數 (n₁)</div><div class="kpi-value">${res.nPerGroup}</div><div class="kpi-sub">名受試者</div></div>
               ${res.nGroup2 > 0 ? `<div class="kpi-tile"><div class="kpi-label">第二組所需樣本數 (n₂)</div><div class="kpi-value">${res.nGroup2}</div><div class="kpi-sub">分配比 ${ratio}:1</div></div>` : ''}
               <div class="kpi-tile"><div class="kpi-label">試驗總樣本數 (Total N)</div><div class="kpi-value">${res.totalN}</div><div class="kpi-sub">考慮 10% 退出建議收案 ${Math.ceil(res.totalN / 0.9)} 人</div></div>
-              <div class="kpi-tile"><div class="kpi-label">實際達成檢定力</div><div class="kpi-value">${(res.achievedPower * 100).toFixed(1)}%</div><div class="kpi-sub">雙尾 α = ${alpha}</div></div>
+              <div class="kpi-tile"><div class="kpi-label">實際達成檢定力 ${termTip('power')}</div><div class="kpi-value">${(res.achievedPower * 100).toFixed(1)}%</div><div class="kpi-sub">雙尾 α = ${alpha}</div></div>
             </div>
             ${res.extraInfo ? `<div class="advisor-box"><div class="advisor-title">Schoenfeld 存活事件數估算</div><p class="advisor-text">${esc(res.extraInfo)}</p></div>` : ''}
           </div>`;
@@ -2786,7 +2928,7 @@ const App = (() => {
         span.textContent = txt;
         sel.replaceWith(span);
       });
-      clone.querySelectorAll('button, .type-manual-tag').forEach(el => el.remove());
+      clone.querySelectorAll('button, .type-manual-tag, .term-help').forEach(el => el.remove());
 
       const rows = [...clone.querySelectorAll('tr')];
       const plainLines = [];
@@ -3280,6 +3422,7 @@ const App = (() => {
   return {
     toggleTheme,
     switchTab,
+    goToStep,
     handleFileSelect,
     switchExcelSheet,
     switchIngestMode,

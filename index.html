@@ -183,6 +183,20 @@
         </div>
         <div id="rawPreviewTable" class="table-scroll"></div>
       </div>
+
+      <!-- Flow Progression CTA Bar -->
+      <div class="flow-next-bar no-print">
+        <div class="flow-next-info">
+          <div class="flow-next-eyebrow">NEXT STEP · 準備好開始分析</div>
+          <div class="flow-next-title">欄位型別與資料確認無誤後，立即進入統計檢定</div>
+          <div class="flow-next-sub">不確定該選哪種檢定？進入 02 頁後可使用「3 步驟問答引導精靈」自動幫你配對方法。</div>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn-lp" onclick="App.goToStep('medA')">03 存活迴歸 →</button>
+          <button type="button" class="btn-lp" onclick="App.goToStep('medB')">04 臨床指標 →</button>
+          <button type="button" class="btn-lp btn-lp-primary" onclick="App.goToStep('map')">前往 02 統計檢定 →</button>
+        </div>
+      </div>
     </section>
 
     <!-- ==================== TAB 02: HYPOTHESIS MAP ==================== -->
@@ -521,6 +535,7 @@
   </main>
 
   <div id="lpToast" class="lp-toast"></div>
+  <div id="lpTermTooltip" class="term-tooltip" role="tooltip" aria-hidden="true"></div>
 
   <script src="stats-engine.js"></script>
   <script src="sample-data.js"></script>
