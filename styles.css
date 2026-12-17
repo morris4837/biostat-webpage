@@ -1775,6 +1775,74 @@ select.form-control {
   background: rgba(130, 47, 47, 0.12);
 }
 
+/* Missing-Value Target Column Scope Picker */
+.missing-scope-box {
+  margin-top: 9px;
+  padding: 10px 12px;
+  background: var(--lp-surface-elevated);
+  border: 1px solid var(--lp-border);
+  border-left: 3px solid var(--lp-vicuna);
+  border-radius: 2px;
+}
+
+.missing-scope-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.missing-scope-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--lp-ink);
+  letter-spacing: 0.04em;
+}
+
+.missing-col-checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 4px 10px;
+  max-height: 155px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  background: var(--lp-surface);
+  border: 1px solid var(--lp-border-subtle);
+  border-radius: 2px;
+}
+
+.missing-col-chk-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  color: var(--lp-ink);
+  cursor: pointer;
+  padding: 2px 0;
+  min-width: 0;
+}
+
+.missing-col-chk-item input[type="checkbox"] {
+  accent-color: var(--lp-kummel);
+  flex-shrink: 0;
+}
+
+.missing-col-chk-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.missing-col-chk-cnt {
+  font-size: 0.69rem;
+  color: var(--lp-burgundy);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
 /* Missing-Value Processing Result Banner & Imputed Cell Highlight */
 .missing-result-banner {
   margin-top: 10px;

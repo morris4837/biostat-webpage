@@ -164,6 +164,8 @@ const App = (() => {
     rows: [],
     columns: [], // [{ name, type: 'numeric'|'binary'|'categorical', autoType, isOverridden, isNumeric, missing, uniqueCount, levels, desc }]
     missingStrategy: 'none',
+    missingScopeMode: 'all', // 'all' | 'selected'
+    missingTargetCols: new Set(),
     missingReport: null,
     previewMode: 'first', // 'first' | 'affected'
     colTypeOverrides: {}, // { [colName]: 'numeric' | 'binary' | 'categorical' }
@@ -618,6 +620,8 @@ const App = (() => {
     state.rows = [];
     state.columns = [];
     state.missingStrategy = 'none';
+    state.missingScopeMode = 'all';
+    state.missingTargetCols = new Set();
     state.missingReport = null;
     state.previewMode = 'first';
     state.colTypeOverrides = {};
@@ -642,6 +646,8 @@ const App = (() => {
     if (missSel) missSel.value = 'none';
     const missBanner = document.getElementById('missingResultBanner');
     if (missBanner) { missBanner.style.display = 'none'; missBanner.innerHTML = ''; }
+    const scopeBox = document.getElementById('missingColScopeBox');
+    if (scopeBox) { scopeBox.style.display = 'none'; scopeBox.innerHTML = ''; }
     const editor = document.getElementById('valueLabelEditorBox');
     if (editor) editor.style.display = 'none';
     const chartMount = document.getElementById('chartStudioMount');
@@ -835,6 +841,8 @@ const App = (() => {
     state.logMultiSelected = null;
     state.logOutcomeCol = null;
     state.logPosVal = null;
+    state.missingScopeMode = 'all';
+    state.missingTargetCols = new Set();
     state.previewMode = 'first';
     const editor = document.getElementById('valueLabelEditorBox');
     if (editor) editor.style.display = 'none';
@@ -899,14 +907,28 @@ const App = (() => {
     const imputedDetails = [];
     const imputedCells = new Set(); // "rowId::col"
 
+    // Identify 100%-empty columns (e.g. Patient Weight with 0 valid entries) so they never wipe out all rows
+    const allEmptyCols = colNames.filter(c => colMissingCounts[c] === raw.length);
+    const nonEmptyCols = colNames.filter(c => colMissingCounts[c] < raw.length);
+    const colsWithPartialMissing = nonEmptyCols.filter(c => colMissingCounts[c] > 0);
+
+    // Keep missingTargetCols valid for current dataset
+    state.missingTargetCols.forEach(c => { if (!colNames.includes(c)) state.missingTargetCols.delete(c); });
+
+    const targetCols = state.missingScopeMode === 'selected'
+      ? [...state.missingTargetCols].filter(c => nonEmptyCols.includes(c))
+      : nonEmptyCols;
+
     if (strategy === 'drop_all') {
-      const beforeN = processed.length;
-      processed = processed.filter(r => colNames.every(c => r[c] !== ''));
-      droppedRows = beforeN - processed.length;
+      if (targetCols.length > 0) {
+        const beforeN = processed.length;
+        processed = processed.filter(r => targetCols.every(c => r[c] !== ''));
+        droppedRows = beforeN - processed.length;
+      }
     } else if (strategy === 'impute_median' || strategy === 'impute_mean') {
       const fillVal = {};
       const fillMethod = {};
-      colNames.forEach(c => {
+      targetCols.forEach(c => {
         const vals = processed.map(r => r[c]).filter(v => v !== '');
         if (!vals.length) { fillVal[c] = ''; return; }
         if (isNumCol[c]) {
@@ -925,7 +947,7 @@ const App = (() => {
       const perColImputed = {};
       processed = processed.map(r => {
         const out = { ...r };
-        colNames.forEach(c => {
+        targetCols.forEach(c => {
           if (out[c] === '' && fillVal[c] !== '') {
             out[c] = fillVal[c];
             imputedCount++;
@@ -947,13 +969,21 @@ const App = (() => {
     });
 
     const sparseCols = Object.entries(colMissingCounts)
-      .filter(([, cnt]) => cnt > 0)
+      .filter(([col, cnt]) => cnt > 0 && cnt < raw.length)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 4)
       .map(([col, cnt]) => ({ col, cnt, pct: (100 * cnt / raw.length) }));
 
     state.missingReport = {
       strategy,
+      scopeMode: state.missingScopeMode,
+      targetCols,
+      allEmptyCols,
+      colsWithPartialMissing: colsWithPartialMissing.map(c => ({
+        col: c,
+        cnt: colMissingCounts[c],
+        pct: (100 * colMissingCounts[c] / raw.length)
+      })),
       rawRowCount: raw.length,
       afterRowCount: processed.length,
       droppedRows,
@@ -1472,27 +1502,93 @@ const App = (() => {
     toast('已重設全部篩選條件、衍生分組與極端值排除設定');
   }
 
-  function getCompleteRowCount() {
-    if (!state.rows.length) return 0;
-    const cols = Object.keys(state.rows[0]).filter(k => k !== '__rowId');
-    return state.rows.filter(r => cols.every(c => r[c] !== '' && r[c] !== null && r[c] !== undefined)).length;
+  function setMissingScopeMode(mode) {
+    state.missingScopeMode = mode;
+    applyMissingStrategy(state.missingStrategy, false);
+  }
+
+  function toggleMissingTargetCol(colName, checked) {
+    if (checked) state.missingTargetCols.add(colName);
+    else state.missingTargetCols.delete(colName);
+    state.missingScopeMode = 'selected';
+    applyMissingStrategy(state.missingStrategy, true);
+  }
+
+  function selectAllMissingTargetCols(selectAll) {
+    const rep = state.missingReport;
+    state.missingTargetCols.clear();
+    if (selectAll && rep?.colsWithPartialMissing) {
+      rep.colsWithPartialMissing.forEach(item => state.missingTargetCols.add(item.col));
+    }
+    state.missingScopeMode = 'selected';
+    applyMissingStrategy(state.missingStrategy, true);
+  }
+
+  function renderMissingColScopeBox() {
+    const box = document.getElementById('missingColScopeBox');
+    if (!box) return;
+    const rep = state.missingReport;
+    if (!rep || !state.rawRows.length || rep.strategy === 'none' || !rep.colsWithPartialMissing.length) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+
+    box.style.display = 'block';
+    const isSel = state.missingScopeMode === 'selected';
+    const actionTxt = rep.strategy === 'drop_all' ? '刪除缺失列' : '插補缺失值';
+
+    let checklistHtml = '';
+    if (isSel) {
+      const items = rep.colsWithPartialMissing.map(item => {
+        const ck = state.missingTargetCols.has(item.col);
+        const safeColJs = esc(item.col).replace(/'/g, "\\'");
+        return `<label class="missing-col-chk-item" title="${esc(item.col)}（缺失 ${item.cnt} 筆 / ${item.pct.toFixed(1)}%）">
+          <input type="checkbox" ${ck ? 'checked' : ''} onchange="App.toggleMissingTargetCol('${safeColJs}', this.checked)" />
+          <span class="missing-col-chk-name">${esc(item.col)}</span>
+          <span class="missing-col-chk-cnt">缺 ${item.cnt}</span>
+        </label>`;
+      }).join('');
+      checklistHtml = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-size:0.72rem; color:var(--lp-taupe);">
+          <span>請勾選要作為「${actionTxt}」條件的關鍵欄位（已勾選 <strong>${state.missingTargetCols.size}</strong> 欄）：</span>
+          <div class="btn-group" style="gap:5px;">
+            <button type="button" class="btn-lp btn-sm" style="padding:2px 8px; font-size:0.7rem;" onclick="App.selectAllMissingTargetCols(true)">全選</button>
+            <button type="button" class="btn-lp btn-sm" style="padding:2px 8px; font-size:0.7rem;" onclick="App.selectAllMissingTargetCols(false)">清空</button>
+          </div>
+        </div>
+        <div class="missing-col-checklist">${items}</div>`;
+    } else {
+      const emptyNote = rep.allEmptyCols.length
+        ? `（已自動略過 ${rep.allEmptyCols.length} 個 100% 全空欄位：${rep.allEmptyCols.slice(0, 3).map(esc).join('、')}）`
+        : '';
+      checklistHtml = `<div style="font-size:0.74rem; color:var(--lp-taupe);">目前對全部 <strong>${rep.colsWithPartialMissing.length}</strong> 個含缺失欄位執行${actionTxt}${emptyNote}。若只需針對特定關鍵欄位（例如 copy number、RNA）清理，請切換右側「指定關鍵欄位」。</div>`;
+    }
+
+    box.innerHTML = `
+      <div class="missing-scope-header">
+        <span class="missing-scope-title">套用欄位範圍（${actionTxt}）</span>
+        <div class="ingest-mode-tabs">
+          <button type="button" class="ingest-tab-btn ${!isSel ? 'active' : ''}" onclick="App.setMissingScopeMode('all')">全部有效欄位</button>
+          <button type="button" class="ingest-tab-btn ${isSel ? 'active' : ''}" onclick="App.setMissingScopeMode('selected')">指定關鍵欄位</button>
+        </div>
+      </div>
+      ${checklistHtml}
+    `;
   }
 
   function updateRibbon() {
     document.getElementById('ribbonDatasetName').textContent = state.datasetName || '未載入';
-    const validN = getCompleteRowCount();
     const curN = state.rows.length;
     const rawN = state.rawRows.length;
     if (!rawN) {
       document.getElementById('ribbonRowCount').textContent = '0';
-    } else if (state.missingStrategy === 'drop_all') {
-      document.getElementById('ribbonRowCount').textContent = `${validN}（已刪除 ${rawN - validN} 筆含缺失/篩選列，原 ${rawN} 筆）`;
-    } else if (validN < curN) {
-      document.getElementById('ribbonRowCount').textContent = `${validN}（扣除 ${curN - validN} 筆缺失，原 ${rawN} 筆）`;
+    } else if (state.missingStrategy === 'drop_all' && curN !== rawN) {
+      document.getElementById('ribbonRowCount').textContent = `${curN}（已刪除 ${rawN - curN} 筆缺失/篩選列，原 ${rawN} 筆）`;
     } else if (curN !== rawN) {
-      document.getElementById('ribbonRowCount').textContent = `${validN}（原 ${rawN} 筆，已篩選）`;
+      document.getElementById('ribbonRowCount').textContent = `${curN}（原 ${rawN} 筆，已篩選）`;
     } else {
-      document.getElementById('ribbonRowCount').textContent = String(validN);
+      document.getElementById('ribbonRowCount').textContent = String(curN);
     }
     document.getElementById('ribbonColCount').textContent = state.columns.length;
     const modeMap = {
@@ -1522,30 +1618,48 @@ const App = (() => {
     el.style.display = 'block';
     el.classList.remove('is-warn');
 
+    if (rep.strategy === 'drop_all' && rep.scopeMode === 'selected' && rep.targetCols.length === 0) {
+      el.innerHTML = `
+        <div class="missing-result-title">請在上方勾選至少 1 個關鍵欄位，系統將立即刪除所選欄位含缺失值的資料列</div>
+        <div>目前保留全部 <strong>${rep.rawRowCount}</strong> 筆（尚未勾選刪除條件欄位）。</div>`;
+      return;
+    }
+
     if (rep.strategy === 'drop_all' && rep.afterRowCount === 0) {
       el.classList.add('is-warn');
       const sparseTxt = rep.sparseCols.map(s => `${esc(s.col)}（缺 ${s.cnt} 筆 / ${s.pct.toFixed(0)}%）`).join('、');
       el.innerHTML = `
         <div class="missing-result-title">⚠ 整筆刪除後剩餘 0 筆完整個案（共刪除 ${rep.droppedRows} / ${rep.rawRowCount} 筆）</div>
-        <div>原因：此資料集含高度稀疏欄位（如 ${sparseTxt}），導致每一列至少有一個欄位缺失。</div>
+        <div>原因：在「全部有效欄位」模式下，部分高缺失欄位（如 ${sparseTxt}）導致每一列至少有一個欄位缺失。建議改用「指定關鍵欄位」只針對分析必需欄位刪除缺失列！</div>
         <div class="btn-group" style="margin-top:8px;">
-          <button type="button" class="btn-lp btn-sm" onclick="App.applyMissingStrategy('none')">改回「保留原始缺失 (Listwise)」</button>
-          <button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.applyMissingStrategy('impute_median')">改用「中位數 / 眾數插補」</button>
+          <button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.setMissingScopeMode('selected')">✦ 改用「指定關鍵欄位」挑選刪除條件</button>
+          <button type="button" class="btn-lp btn-sm" onclick="App.applyMissingStrategy('none')">改回「保留原始缺失」</button>
+          <button type="button" class="btn-lp btn-sm" onclick="App.applyMissingStrategy('impute_median')">改用「中位數插補」</button>
         </div>`;
       return;
     }
 
     if (rep.strategy === 'drop_all') {
+      const scopeDesc = rep.scopeMode === 'selected'
+        ? `依指定 ${rep.targetCols.length} 個關鍵欄位（${rep.targetCols.slice(0, 5).map(esc).join('、')}${rep.targetCols.length > 5 ? '…' : ''}）`
+        : `依全部非全空欄位${rep.allEmptyCols.length ? `（已略過 ${rep.allEmptyCols.length} 個全空欄）` : ''}`;
+      const lowRetentionHint = (rep.scopeMode === 'all' && rep.afterRowCount < rep.rawRowCount * 0.5 && rep.colsWithPartialMissing.length > 3)
+        ? `<div style="margin-top:6px;"><button type="button" class="btn-lp btn-sm" onclick="App.setMissingScopeMode('selected')">✦ 欄位較多？點此改為「指定關鍵欄位」精準刪除</button></div>`
+        : '';
       el.innerHTML = `
-        <div class="missing-result-title">✓ 已執行「整筆刪除含缺失列 (Complete-Case)」</div>
-        <div>原始 <strong>${rep.rawRowCount}</strong> 筆 → 刪除 <strong>${rep.droppedRows}</strong> 筆含缺失個案 → 保留 <strong>${rep.afterRowCount}</strong> 筆完整個案（剩餘缺失格數：<strong>${rep.remainingMissingCells}</strong>）。</div>`;
+        <div class="missing-result-title">✓ 已執行「整筆刪除含缺失列」— ${scopeDesc}</div>
+        <div>原始 <strong>${rep.rawRowCount}</strong> 筆 → 刪除 <strong>${rep.droppedRows}</strong> 筆含缺失個案 → 有效總筆數：<strong>${rep.afterRowCount}</strong> 筆。</div>${lowRetentionHint}`;
       return;
     }
 
     if (rep.strategy === 'impute_median' || rep.strategy === 'impute_mean') {
       const mLabel = rep.strategy === 'impute_median' ? '中位數 / 眾數插補' : '平均數 / 眾數插補';
+      if (rep.scopeMode === 'selected' && rep.targetCols.length === 0) {
+        el.innerHTML = `<div class="missing-result-title">請在上方勾選要執行「${mLabel}」的欄位</div>`;
+        return;
+      }
       if (rep.imputedCount === 0) {
-        el.innerHTML = `<div class="missing-result-title">✓ 已套用「${mLabel}」</div><div>原始資料無缺失值（0 格），全數 ${rep.rawRowCount} 筆維持原值。</div>`;
+        el.innerHTML = `<div class="missing-result-title">✓ 已套用「${mLabel}」</div><div>所選欄位無缺失值（0 格），全數 ${rep.rawRowCount} 筆維持原值。</div>`;
         return;
       }
       const chips = rep.imputedDetails.slice(0, 8).map(d =>
@@ -1559,14 +1673,16 @@ const App = (() => {
     }
 
     // strategy === 'none'
+    const emptyNote = rep.allEmptyCols.length ? `（另含 ${rep.allEmptyCols.length} 個 100% 全空欄：${rep.allEmptyCols.slice(0, 2).map(esc).join('、')}）` : '';
     el.innerHTML = rep.rawMissingCells > 0
-      ? `<div class="missing-result-title">目前模式：保留原始缺失（共偵測到 ${rep.rawMissingCells} 格缺失，分布於 ${rep.originallyMissingRows.size} 筆個案）</div><div>切換上方下拉選單即可即時以原始資料執行「整筆刪除」或「中位數／平均數插補」。</div>`
+      ? `<div class="missing-result-title">目前模式：保留原始缺失（共 ${rep.rawRowCount} 筆，${rep.colsWithPartialMissing.length} 個欄位含部分缺失${emptyNote}）</div><div>切換上方策略為「整筆刪除含缺失值之列」後，可選擇「全部有效欄位」或「指定關鍵欄位」精準清理缺失個案。</div>`
       : `<div class="missing-result-title">✓ 原始資料完整無缺失（共 ${rep.rawRowCount} 筆，0 格缺失）</div>`;
   }
 
   /* -------------------- TAB 01 RENDERING -------------------- */
   function renderDataTab() {
     renderUploadedFilesList();
+    renderMissingColScopeBox();
     renderMissingResultBanner();
 
     if (!state.rawRows.length) {
@@ -1589,22 +1705,21 @@ const App = (() => {
     const catCount = state.columns.filter(c => c.type !== 'numeric').length;
     const totalMissing = state.columns.reduce((acc, c) => acc + c.missing, 0);
     const totalOutliers = state.columns.reduce((acc, c) => acc + (c.outlierInfo ? c.outlierInfo.count : 0), 0);
-    const completeValidN = getCompleteRowCount();
-    const rowsWithMissing = state.rows.length - completeValidN;
+    const validN = state.rows.length;
 
-    let validSub = '全數為完整無缺失列';
-    if (state.missingStrategy === 'drop_all') {
-      validSub = `原 ${state.rawRows.length} 筆（已刪除 ${state.missingReport?.droppedRows || 0} 筆缺失列）`;
-    } else if (rowsWithMissing > 0) {
-      validSub = `原 ${state.rawRows.length} 筆（扣除 ${rowsWithMissing} 筆含缺失列）`;
+    let validSub = '目前保留完整觀測列';
+    if (state.missingStrategy === 'drop_all' && state.missingReport?.droppedRows > 0) {
+      validSub = `原 ${state.rawRows.length} 筆（已刪除 ${state.missingReport.droppedRows} 筆缺失列）`;
     } else if (state.missingReport?.imputedCount > 0) {
       validSub = `原 ${state.rawRows.length} 筆（已插補 ${state.missingReport.imputedCount} 格）`;
-    } else if (state.rows.length !== state.rawRows.length) {
+    } else if (validN !== state.rawRows.length) {
       validSub = `原 ${state.rawRows.length} 筆（已篩選/排除極端值）`;
+    } else if (state.missingReport?.colsWithPartialMissing?.length > 0) {
+      validSub = `${state.missingReport.colsWithPartialMissing.length} 欄含缺失（未刪除）`;
     }
 
     document.getElementById('dataSummaryKpis').innerHTML = `
-      <div class="kpi-tile"><div class="kpi-label">有效總筆數（扣除缺失值）</div><div class="kpi-value">${completeValidN}</div><div class="kpi-sub">${validSub}</div></div>
+      <div class="kpi-tile"><div class="kpi-label">有效總筆數</div><div class="kpi-value">${validN}</div><div class="kpi-sub">${validSub}</div></div>
       <div class="kpi-tile"><div class="kpi-label">連續 / 類別欄位</div><div class="kpi-value">${numCount} / ${catCount}</div><div class="kpi-sub">自動辨識＋可微調</div></div>
       <div class="kpi-tile"><div class="kpi-label">總缺失格數</div><div class="kpi-value">${totalMissing}</div><div class="kpi-sub">${state.missingReport?.imputedCount ? `已插補 ${state.missingReport.imputedCount} 格` : '可於上方切換策略'}</div></div>
       <div class="kpi-tile"><div class="kpi-label">離群值偵測 (1.5×IQR)</div><div class="kpi-value" style="${totalOutliers > 0 ? 'color:var(--lp-burgundy);' : ''}">${totalOutliers}</div><div class="kpi-sub">${state.outlierExcludedCols.size > 0 ? `已排除 ${state.outlierExcludedCols.size} 欄極端值` : '可於下表一鍵排除'}</div></div>
@@ -4552,6 +4667,9 @@ const App = (() => {
     resetDataPrep,
     loadSample,
     applyMissingStrategy,
+    setMissingScopeMode,
+    toggleMissingTargetCol,
+    selectAllMissingTargetCols,
     exportCurrentCSV,
     saveProfileToVault,
     toggleTestWizard,

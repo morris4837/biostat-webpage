@@ -157,10 +157,12 @@
             <label class="form-label">缺失值處理策略 (Missing Value Handling)</label>
             <select id="missingStrategy" class="form-control" onchange="App.applyMissingStrategy(this.value)">
               <option value="none">保留原始缺失，於各檢定自動排除缺失個案 (Available / Listwise — 與 SPSS 一致)</option>
-              <option value="drop_all">整筆刪除任何含缺失值之列 (Complete-Case Filter)</option>
+              <option value="drop_all">整筆刪除含缺失值之列 (Complete-Case Filter)</option>
               <option value="impute_median">連續變數以「中位數」插補；類別變數以「眾數」插補</option>
               <option value="impute_mean">連續變數以「平均數」插補；類別變數以「眾數」插補</option>
             </select>
+            <!-- Column Scope Selector for Missing-Value Deletion / Imputation -->
+            <div id="missingColScopeBox" class="missing-scope-box" style="display:none;"></div>
             <div id="missingResultBanner" class="missing-result-banner" style="display:none;"></div>
           </div>
           <div class="form-group">
