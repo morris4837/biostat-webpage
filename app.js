@@ -36,6 +36,7 @@ const App = (() => {
 
     activeAnalysis: null, // { id, moduleTitle, subtitle, rationaleHtml, tablesHtml, interpretation, chartSpec, chartSvg }
     chartCustomCfg: {},
+    activeChartPreset: 'loro_piana',
     backendOnline: false,
     vault: [],
     activeVaultReaderId: null
@@ -65,14 +66,14 @@ const App = (() => {
     }
     localStorage.setItem('atelier_theme', theme);
     if (redraw && state.activeAnalysis) {
-      const isNoc = theme === 'nocturne';
-      state.chartCustomCfg.bgColor = isNoc ? '#26201C' : '#F3ECE1';
-      state.chartCustomCfg.plotBgColor = isNoc ? '#1E1916' : '#EAE0D0';
-      state.chartCustomCfg.textColor = isNoc ? '#EFE6D8' : '#211B18';
-      document.getElementById('stBgColor').value = state.chartCustomCfg.bgColor;
-      document.getElementById('stPlotBgColor').value = state.chartCustomCfg.plotBgColor;
-      document.getElementById('stTextColor').value = state.chartCustomCfg.textColor;
-      drawActiveChart();
+      if (state.activeChartPreset === 'loro_piana') {
+        const isNoc = theme === 'nocturne';
+        state.chartCustomCfg.bgColor = isNoc ? '#26201C' : '#F3ECE1';
+        state.chartCustomCfg.plotBgColor = isNoc ? '#1E1916' : '#EAE0D0';
+        state.chartCustomCfg.textColor = isNoc ? '#EFE6D8' : '#211B18';
+        syncStudioInputsFromCfg();
+        drawActiveChart();
+      }
     }
   }
 
@@ -139,6 +140,7 @@ const App = (() => {
     if (tabId === 'map') {
       renderMapControls();
       runMapAnalysis();
+      if (state.wizardOpen) renderTestWizard();
     } else if (tabId === 'medA') {
       renderMedAControls();
       runMedAAnalysis();
@@ -443,6 +445,7 @@ const App = (() => {
     profileColumns();
     updateRibbon();
     renderDataTab();
+    if (state.wizardOpen) renderTestWizard();
 
     if (state.activeTab === 'map') { renderMapControls(); runMapAnalysis(); }
     else if (state.activeTab === 'medA') { renderMedAControls(); runMedAAnalysis(); }
@@ -523,6 +526,7 @@ const App = (() => {
     }
     profileColumns();
     renderDataTab();
+    if (state.wizardOpen) renderTestWizard();
     const labelMap = { numeric: '連續數值', binary: '二元變數', categorical: '多分類別' };
     toast(`已將「${colName}」切換為「${labelMap[newType]}」，所有檢定選單已同步更新`);
   }
@@ -820,10 +824,139 @@ const App = (() => {
     }
   }
 
+  function buildWizardDatasetExamples() {
+    const isIdCol = c => /^(patient|subject|case|sample)?_?id$|編號|受試者/i.test(c.name);
+    const cols = state.columns.filter(c => !isIdCol(c));
+    const numCols = cols.filter(c => c.type === 'numeric');
+    const twoGrpCols = cols.filter(c => (c.type === 'binary' && c.uniqueCount === 2) || (c.type !== 'numeric' && c.uniqueCount === 2));
+    const multiGrpCols = cols.filter(c => c.type === 'categorical' && c.uniqueCount >= 3 && c.uniqueCount <= 20);
+    const catCols = cols.filter(c => c.type !== 'numeric' && c.uniqueCount >= 2 && c.uniqueCount <= 20);
+
+    const fmtGrp = col => {
+      if (!col) return null;
+      const lv = (col.levels || []).slice(0, 3);
+      return lv.length ? `「${col.name}」（${lv.join(' / ')}${col.uniqueCount > 3 ? '…' : ''}）` : `「${col.name}」`;
+    };
+
+    // Detect likely paired / repeated-measures numeric columns
+    const timeRegex = /(pre|post|base|baseline|week|wk|month|mo|day|t0|t1|t2|t3|前|後|基線|第\d)/i;
+    const timeNumCols = numCols.filter(c => timeRegex.test(c.name));
+    const pair2 = timeNumCols.length >= 2 ? timeNumCols.slice(0, 2) : numCols.slice(0, 2);
+    const pair3 = timeNumCols.length >= 3 ? timeNumCols.slice(0, 3) : numCols.slice(0, 3);
+
+    const yCol = numCols.find(c => !/age|年齡|os_month|time|month/i.test(c.name)) || numCols[0];
+    const xCol = numCols.find(c => c !== yCol) || numCols[0];
+    const twoGrp = twoGrpCols[0] || null;
+    const multiGrp = multiGrpCols[0] || null;
+    const cat1 = catCols[0] || null;
+    const cat2 = catCols[1] || null;
+
+    // Detect survival / diagnostic / exposure columns
+    const survTime = numCols.find(c => /(os_|surv|time|month|day|follow|存活|時間)/i.test(c.name));
+    const survEvent = cols.find(c => c.uniqueCount === 2 && /(event|status|death|dead|os_event|死亡|事件)/i.test(c.name)) || twoGrpCols[0];
+    const diagOutcome = cols.find(c => c.uniqueCount === 2 && /(progress|disease|icu|admit|positive|outcome|diag|發病|陽性|結果)/i.test(c.name)) || survEvent;
+    const diagScore = numCols.find(c => /(marker|score|crp|il6|alk|bmi|sbp|bp|指數|分數|濃度)/i.test(c.name)) || yCol;
+    const refMean = yCol?.desc ? Math.round(yCol.desc.mean) : null;
+
+    const dsShort = state.datasetName ? state.datasetName.split('(')[0].trim() : '目前資料集';
+
+    // Compose dynamic per-option descriptions
+    const compareParts = [];
+    if (twoGrp && yCol) compareParts.push(`比較 ${fmtGrp(twoGrp)} 的「${yCol.name}」`);
+    if (multiGrp && yCol) compareParts.push(`比較 ${fmtGrp(multiGrp)} 三組以上之「${yCol.name}」`);
+    if (pair2.length >= 2) compareParts.push(`前後測「${pair2[0].name} → ${pair2[1].name}」`);
+    const step1Compare = compareParts.length
+      ? `以目前資料為例：${compareParts.slice(0, 2).join('，或')}`
+      : '例如：比較不同組別間的連續數值差異，或治療前後數值變化';
+
+    const step1Corr = (xCol && yCol && xCol !== yCol)
+      ? `以目前資料為例：檢驗「${xCol.name}」與「${yCol.name}」之間是否具顯著線性或單調相關`
+      : '目前連續數值欄位不足 2 個，可於 01 頁上傳含多個連續欄位的資料';
+
+    const step1Cat = (cat1 && cat2)
+      ? `以目前資料為例：分析「${cat1.name} × ${cat2.name}」的類別分佈比例是否相關`
+      : (cat1
+        ? `目前僅偵測到 1 個類別欄位「${cat1.name}」；若資料含數字代碼，可回 01 頁手動切換型別`
+        : '目前尚未偵測到類別欄位；若資料含數字代碼（如 1/2/3），可回 01 頁切換為類別');
+
+    const step1OneSample = yCol
+      ? `以目前資料為例：檢驗「${yCol.name}」${refMean !== null ? `（目前平均約 ${refMean}）` : ''}是否顯著偏離特定臨床標準值 μ₀`
+      : '例如：檢驗樣本平均數值是否高於或低於已知臨床參考值 μ₀';
+
+    const medHints = [];
+    if (survTime && survEvent) medHints.push(`存活（${survTime.name} / ${survEvent.name}）`);
+    if (diagScore && diagOutcome) medHints.push(`ROC（${diagScore.name} → ${diagOutcome.name}）`);
+    const step1Medical = medHints.length
+      ? `以目前資料為例：可直接分析 ${medHints.join('、')}、2×2 風險比或估算收案樣本數`
+      : '臨床研究專用模組：存活曲線 (KM)、多變項 Cox HR、2×2 RR/OR、ROC 與收案樣本數';
+
+    // Step 2 (compare_num)
+    const twoParts = [];
+    if (twoGrp && yCol) twoParts.push(`兩組獨立：${fmtGrp(twoGrp)} 比「${yCol.name}」`);
+    if (pair2.length >= 2) twoParts.push(`兩次配對：「${pair2[0].name}」vs「${pair2[1].name}」`);
+    const step2Two = twoParts.length
+      ? `依目前資料：${twoParts.join('；')}`
+      : '例如：治療組 vs 對照組，或同一批受試者的前測 vs 後測';
+
+    const multiParts = [];
+    if (multiGrp && yCol) multiParts.push(`三組以上：${fmtGrp(multiGrp)} 比「${yCol.name}」`);
+    if (pair3.length >= 3) multiParts.push(`多時間點：「${pair3.map(c => c.name).join(' → ')}」`);
+    const step2Multi = multiParts.length
+      ? `依目前資料：${multiParts.join('；')}`
+      : '目前資料未偵測到 3 組以上類別欄（若有數字分組代碼可先於 01 頁切換為多分類別）';
+
+    // Step 3 (compare_num: ind vs paired)
+    const step3TwoInd = (twoGrp && yCol)
+      ? `依目前資料：比較 ${fmtGrp(twoGrp)} 兩組不同受試者的「${yCol.name}」`
+      : '每個組別由不同受試者組成，彼此獨立（兩組比較）';
+    const step3MultiInd = (multiGrp && yCol)
+      ? `依目前資料：比較 ${fmtGrp(multiGrp)} 各組不同受試者的「${yCol.name}」`
+      : '三個以上獨立組別比較，並自動執行兩兩事後檢定';
+    const step3TwoPaired = pair2.length >= 2
+      ? `依目前資料：比較同一批受試者在「${pair2[0].name}」與「${pair2[1].name}」的前後測變化`
+      : '同一位受試者量測兩次（如治療前 vs 治療後）或 1:1 配對資料';
+    const step3MultiPaired = pair3.length >= 3
+      ? `依目前資料：追蹤同一批受試者跨「${pair3.map(c => c.name).join(' → ')}」的縱貫變化`
+      : '同一位受試者跨 3 個以上時間點重複量測之縱貫變化';
+
+    // Step 2 (cat_cross)
+    const step2CatInd = (cat1 && cat2)
+      ? `依目前資料：檢驗「${cat1.name}」與「${cat2.name}」之比例關聯（自動檢查細格期望值決定卡方或 Fisher）`
+      : '比較不同組別的事件發生比例（卡方檢定 / Fisher 精確檢定）';
+    const step2CatPaired = (twoGrpCols.length >= 2)
+      ? `依目前資料：若「${twoGrpCols[0].name}」與「${twoGrpCols[1].name}」為同一批人前後測狀態，可啟用 McNemar 檢定`
+      : '檢驗同一批受試者治療前後的二元陽性／陰性狀態是否改變（McNemar 檢定）';
+
+    // Step 2 (medical)
+    const medKm = (survTime && survEvent)
+      ? `依目前資料：以「${survTime.name}」＋「${survEvent.name}」${twoGrp ? `依「${twoGrp.name}」` : (multiGrp ? `依「${multiGrp.name}」` : '')}繪製存活曲線與風險人數表`
+      : '比較組間存活時間與 Log-Rank 檢定＋風險人數表';
+    const medCox = (survTime && survEvent)
+      ? `依目前資料：以「${survTime.name} / ${survEvent.name}」同時校正多個臨床因子並輸出 Crude vs Adjusted HR 森林圖`
+      : '單變項 vs 多變項調整後風險比 (Adjusted HR) 並排表＋森林圖';
+    const medRisk = (twoGrpCols.length >= 2)
+      ? `依目前資料：以「${twoGrpCols[0].name}」×「${twoGrpCols[1].name}」計算 RR / OR / 風險差與 NNT（亦可手動輸入四格）`
+      : '相對風險 (RR)、勝算比 (OR)、風險差與需治療人數 (NNT)，支援資料欄位或手動四格輸入';
+    const medRoc = (diagScore && diagOutcome)
+      ? `依目前資料：評估「${diagScore.name}」預測「${diagOutcome.name}」之 AUC、敏感度、特異度與最佳 Youden 切點`
+      : '評估連續生物標記對疾病陽性之診斷力 (AUC) 與最佳 Youden 切點';
+    const medPower = `不需受限於目前資料（目前 N = ${state.rows.length}），可直接估算 t 檢定、ANOVA、比例或存活 HR 所需收案人數`;
+
+    return {
+      dsShort,
+      step1Compare, step1Corr, step1Cat, step1OneSample, step1Medical,
+      step2Two, step2Multi,
+      step3TwoInd, step3MultiInd, step3TwoPaired, step3MultiPaired,
+      step2CatInd, step2CatPaired,
+      medKm, medCox, medRisk, medRoc, medPower
+    };
+  }
+
   function renderTestWizard() {
     const body = document.getElementById('testWizardBody');
     if (!body) return;
     const ws = state.wizardState;
+    const ex = buildWizardDatasetExamples();
 
     // Determine current step and recommendation if complete
     let rec = null;
@@ -831,57 +964,57 @@ const App = (() => {
       rec = {
         tab: 'map', key: 'one_sample',
         title: '單一樣本 t 檢定 ↔ Wilcoxon 符號等級檢定',
-        reason: '適合將「單一組連續數值」與已知臨床標準值或參考值 μ₀ 進行比較；系統會自動檢查常態性並建議有母數或無母數。'
+        reason: `${ex.step1OneSample}。系統會自動檢查常態性並建議有母數或無母數。`
       };
     } else if (ws.goal === 'corr_pair') {
       rec = {
         tab: 'map', key: 'corr_pair',
         title: 'Pearson 相關 / 線性迴歸 ↔ Spearman ρ / Kendall τ',
-        reason: '適合檢驗「兩個連續數值變數」之間的線性或單調關聯強度與迴歸斜率。'
+        reason: `${ex.step1Corr}；系統會依雙變數常態性自動建議 Pearson 或 Spearman。`
       };
     } else if (ws.goal === 'cat_cross' && ws.pairing === 'ind') {
       rec = {
         tab: 'map', key: 'cat_cross',
         title: 'Pearson 卡方檢定 (χ²) ↔ Fisher 精確檢定',
-        reason: '適合分析「兩個獨立類別變數」之列聯表比例差異；當任一細格期望值 < 5 時系統會自動改建議 Fisher 精確檢定。'
+        reason: `${ex.step2CatInd}。`
       };
     } else if (ws.goal === 'cat_cross' && ws.pairing === 'paired') {
       rec = {
         tab: 'map', key: 'cat_cross', extra: 'mcnemar',
         title: 'McNemar 配對卡方檢定',
-        reason: '適合「同一批受試者」在前後測的二元類別狀態變化（例如治療前陽性/陰性 vs 治療後陽性/陰性）。'
+        reason: `${ex.step2CatPaired}。`
       };
     } else if (ws.goal === 'compare_num' && ws.groups === 'two' && ws.pairing === 'ind') {
       rec = {
         tab: 'map', key: 'two_ind',
         title: 'Student / Welch 獨立 t 檢定 ↔ Mann-Whitney U 檢定',
-        reason: '適合比較「兩組不同受試者」的連續數值差異；系統會同時檢查常態性與 Levene 變異數同質性。'
+        reason: `${ex.step3TwoInd}；系統會同時檢查常態性與 Levene 變異數同質性。`
       };
     } else if (ws.goal === 'compare_num' && ws.groups === 'two' && ws.pairing === 'paired') {
       rec = {
         tab: 'map', key: 'two_paired',
         title: '配對樣本 t 檢定 ↔ Wilcoxon 符號等級檢定',
-        reason: '適合比較「同一批受試者」在兩個時間點（如前測 vs 後測）的連續數值變化。'
+        reason: `${ex.step3TwoPaired}；系統會檢查差值常態性並自動建議方法。`
       };
     } else if (ws.goal === 'compare_num' && ws.groups === 'multi' && ws.pairing === 'ind') {
       rec = {
         tab: 'map', key: 'multi_ind',
         title: '單因子 ANOVA / Welch ANOVA ↔ Kruskal-Wallis H（含事後檢定）',
-        reason: '適合比較「三組以上不同受試者」的連續數值差異，並自動執行 Tukey HSD / Bonferroni / Dunn 兩兩事後比較。'
+        reason: `${ex.step3MultiInd}，並自動執行 Tukey HSD / Bonferroni / Dunn 兩兩事後比較。`
       };
     } else if (ws.goal === 'compare_num' && ws.groups === 'multi' && ws.pairing === 'paired') {
       rec = {
         tab: 'map', key: 'rm_multi',
         title: '重複測量 ANOVA ↔ Friedman 檢定',
-        reason: '適合追蹤「同一批受試者」在三個以上時間點（如基線 → 第 4 週 → 第 12 週）的連續數值變化。'
+        reason: `${ex.step3MultiPaired}。`
       };
     } else if (ws.goal === 'medical' && ws.groups) {
       const medMap = {
-        km: { tab: 'medA', key: 'km', title: 'Kaplan-Meier 存活曲線 ＋ Log-Rank 檢定', reason: '適合具追蹤時間與設限 (Censoring) 之存活分析，自動產生中位存活時間與風險人數表。' },
-        cox: { tab: 'medA', key: 'cox', title: 'Cox 比例風險迴歸（Crude vs Adjusted HR 並排表）', reason: '適合在校正年齡、期別等干擾因子後，估算各危險因子之調整後風險比 (Adjusted HR) 與森林圖。' },
-        risk2x2: { tab: 'medB', key: 'risk2x2', title: '2×2 表流行病學風險指標 (RR / OR / 風險差 / NNT)', reason: '適合評估暴露／治療組與對照組之發病風險比、勝算比與需治療人數 (NNT)。' },
-        roc: { tab: 'medB', key: 'roc', title: '診斷檢測評估 (ROC 曲線 / AUC / 最佳 Youden 切點)', reason: '適合評估連續生物標記或檢驗分數對疾病陽性的診斷準確度與最佳切點。' },
-        power: { tab: 'medB', key: 'power', title: '樣本數與統計檢定力估算器 (Sample Size & Power)', reason: '適合研究設計階段估算所需收案人數與檢定力曲線（支援 t 檢定、ANOVA、比例與存活 HR）。' }
+        km: { tab: 'medA', key: 'km', title: 'Kaplan-Meier 存活曲線 ＋ Log-Rank 檢定', reason: ex.medKm },
+        cox: { tab: 'medA', key: 'cox', title: 'Cox 比例風險迴歸（Crude vs Adjusted HR 並排表）', reason: ex.medCox },
+        risk2x2: { tab: 'medB', key: 'risk2x2', title: '2×2 表流行病學風險指標 (RR / OR / 風險差 / NNT)', reason: ex.medRisk },
+        roc: { tab: 'medB', key: 'roc', title: '診斷檢測評估 (ROC 曲線 / AUC / 最佳 Youden 切點)', reason: ex.medRoc },
+        power: { tab: 'medB', key: 'power', title: '樣本數與統計檢定力估算器 (Sample Size & Power)', reason: ex.medPower }
       };
       rec = medMap[ws.groups] || null;
     }
@@ -909,23 +1042,23 @@ const App = (() => {
         <div class="wizard-options">
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'compare_num')">
             <div class="wizard-opt-title">① 比較不同組別／時間點的「數值」差異</div>
-            <div class="wizard-opt-desc">例如：比較兩組血壓、三組藥物療效、治療前後數值變化</div>
+            <div class="wizard-opt-desc">${esc(ex.step1Compare)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'corr_pair')">
             <div class="wizard-opt-title">② 看兩個「連續數值」之間的相關或迴歸</div>
-            <div class="wizard-opt-desc">例如：年齡與發炎指標 CRP、BMI 與血壓是否正相關</div>
+            <div class="wizard-opt-desc">${esc(ex.step1Corr)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'cat_cross')">
             <div class="wizard-opt-title">③ 看兩個「類別變數」的比例關聯（列聯表）</div>
-            <div class="wizard-opt-desc">例如：吸菸與否 × 肺癌期別、組別 × 併發症發生率</div>
+            <div class="wizard-opt-desc">${esc(ex.step1Cat)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'one_sample')">
             <div class="wizard-opt-title">④ 單一組數值 vs 已知「標準值 / 基準值」</div>
-            <div class="wizard-opt-desc">例如：本院病人平均收縮壓是否高於標準值 130 mmHg</div>
+            <div class="wizard-opt-desc">${esc(ex.step1OneSample)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'medical')">
             <div class="wizard-opt-title">⑤ 存活分析 (KM/Cox)、診斷 ROC、RR/OR 或樣本數</div>
-            <div class="wizard-opt-desc">臨床研究專用模組：存活曲線、多變項 HR、AUC 切點與收案估算</div>
+            <div class="wizard-opt-desc">${esc(ex.step1Medical)}</div>
           </button>
         </div>`;
     } else if (ws.goal === 'compare_num' && !ws.groups) {
@@ -934,25 +1067,27 @@ const App = (() => {
         <div class="wizard-options">
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'two')">
             <div class="wizard-opt-title">2 組（或 2 個時間點）</div>
-            <div class="wizard-opt-desc">例如：治療組 vs 對照組、高表現 vs 低表現、前測 vs 後測</div>
+            <div class="wizard-opt-desc">${esc(ex.step2Two)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'multi')">
             <div class="wizard-opt-title">3 組以上（或 3 個以上時間點）</div>
-            <div class="wizard-opt-desc">例如：安慰劑 vs 標準治療 vs 新藥、基線 → 第 4 週 → 第 12 週</div>
+            <div class="wizard-opt-desc">${esc(ex.step2Multi)}</div>
           </button>
         </div>
         <div style="margin-top:10px;"><button type="button" class="btn-lp btn-sm" onclick="App.wizardReset()">← 返回第 1 步</button></div>`;
     } else if (ws.goal === 'compare_num' && ws.groups && !ws.pairing) {
+      const indDesc = ws.groups === 'two' ? ex.step3TwoInd : ex.step3MultiInd;
+      const pairDesc = ws.groups === 'two' ? ex.step3TwoPaired : ex.step3MultiPaired;
       contentHtml = `
         <h4 class="wizard-question">第 3 步：資料是「不同人分組」還是「同一批人重複測量」？</h4>
         <div class="wizard-options">
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('pairing', 'ind')">
             <div class="wizard-opt-title">不同受試者（獨立樣本）</div>
-            <div class="wizard-opt-desc">每個組別由不同人組成，彼此獨立</div>
+            <div class="wizard-opt-desc">${esc(indDesc)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('pairing', 'paired')">
             <div class="wizard-opt-title">同一批人重複測量（配對／前後測）</div>
-            <div class="wizard-opt-desc">同一位病人量測多次（如治療前、治療後）或 1:1 配對研究</div>
+            <div class="wizard-opt-desc">${esc(pairDesc)}</div>
           </button>
         </div>
         <div style="margin-top:10px;"><button type="button" class="btn-lp btn-sm" onclick="App.wizardPick('groups', null)">← 返回第 2 步</button></div>`;
@@ -962,11 +1097,11 @@ const App = (() => {
         <div class="wizard-options">
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('pairing', 'ind')">
             <div class="wizard-opt-title">否，一般獨立類別關聯</div>
-            <div class="wizard-opt-desc">比較不同組別的發生比例（卡方檢定 / Fisher 精確檢定）</div>
+            <div class="wizard-opt-desc">${esc(ex.step2CatInd)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('pairing', 'paired')">
             <div class="wizard-opt-title">是，同一批人前後測的二元狀態</div>
-            <div class="wizard-opt-desc">檢驗同一批人治療前後陽性率是否改變（McNemar 檢定）</div>
+            <div class="wizard-opt-desc">${esc(ex.step2CatPaired)}</div>
           </button>
         </div>
         <div style="margin-top:10px;"><button type="button" class="btn-lp btn-sm" onclick="App.wizardReset()">← 返回第 1 步</button></div>`;
@@ -976,23 +1111,23 @@ const App = (() => {
         <div class="wizard-options">
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'km')">
             <div class="wizard-opt-title">Kaplan-Meier 存活曲線</div>
-            <div class="wizard-opt-desc">比較組間存活時間與 Log-Rank 檢定＋風險人數表</div>
+            <div class="wizard-opt-desc">${esc(ex.medKm)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'cox')">
             <div class="wizard-opt-title">Cox 比例風險迴歸 (HR)</div>
-            <div class="wizard-opt-desc">單變項 vs 多變項調整後風險比並排表＋森林圖</div>
+            <div class="wizard-opt-desc">${esc(ex.medCox)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'risk2x2')">
             <div class="wizard-opt-title">2×2 表風險指標 (RR / OR / NNT)</div>
-            <div class="wizard-opt-desc">相對風險、勝算比、風險差與需治療人數</div>
+            <div class="wizard-opt-desc">${esc(ex.medRisk)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'roc')">
             <div class="wizard-opt-title">ROC 曲線與診斷切點 (AUC)</div>
-            <div class="wizard-opt-desc">評估生物標記敏感度、特異度、PPV/NPV 與 Youden 切點</div>
+            <div class="wizard-opt-desc">${esc(ex.medRoc)}</div>
           </button>
           <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'power')">
             <div class="wizard-opt-title">樣本數與檢定力估算器</div>
-            <div class="wizard-opt-desc">開案前計算每組需收案人數與 Power 曲線</div>
+            <div class="wizard-opt-desc">${esc(ex.medPower)}</div>
           </button>
         </div>
         <div style="margin-top:10px;"><button type="button" class="btn-lp btn-sm" onclick="App.wizardReset()">← 返回第 1 步</button></div>`;
@@ -1005,6 +1140,7 @@ const App = (() => {
         <span class="wizard-step-pill ${step2Cls}">Step 2 · 組數 / 模組</span>
         <span style="color:var(--lp-muted);">→</span>
         <span class="wizard-step-pill ${step3Cls}">Step 3 · 獨立或配對</span>
+        <span class="wizard-dataset-badge">✦ 已依「${esc(ex.dsShort)}」欄位動態產生舉例</span>
       </div>
       ${contentHtml}
     `;
@@ -2430,33 +2566,156 @@ const App = (() => {
   }
 
   /* -------------------- CHART CUSTOMIZER STUDIO -------------------- */
+  function getChartPresetConfig(presetKey) {
+    const isNoc = state.theme === 'nocturne';
+    const presets = {
+      sci_single: {
+        label: 'SCI 單欄 (85 mm)',
+        bgColor: '#FFFFFF',
+        plotBgColor: '#FFFFFF',
+        textColor: '#000000',
+        frameStyle: 'seaborn_despine',
+        paletteKey: 'nature_npg',
+        fontFamily: "Arial, 'Microsoft JhengHei', sans-serif",
+        titleFontFamily: "Arial, 'Microsoft JhengHei', sans-serif",
+        titleSize: 14,
+        labelSize: 11,
+        tickSize: 10,
+        legendSize: 10,
+        lineWidth: 1.8,
+        pointSize: 3.4,
+        showGrid: false,
+        width: 560,
+        height: 430
+      },
+      sci_double: {
+        label: 'SCI 雙欄 (175 mm)',
+        bgColor: '#FFFFFF',
+        plotBgColor: '#FFFFFF',
+        textColor: '#000000',
+        frameStyle: 'seaborn_despine',
+        paletteKey: 'nejm',
+        fontFamily: "Arial, 'Microsoft JhengHei', sans-serif",
+        titleFontFamily: "Arial, 'Microsoft JhengHei', sans-serif",
+        titleSize: 17,
+        labelSize: 13,
+        tickSize: 11,
+        legendSize: 11,
+        lineWidth: 2.2,
+        pointSize: 4.2,
+        showGrid: false,
+        width: 920,
+        height: 490
+      },
+      ppt_slide: {
+        label: 'PPT 簡報大字版',
+        bgColor: '#FFFFFF',
+        plotBgColor: '#FAF9F7',
+        textColor: '#111111',
+        frameStyle: 'seaborn_despine',
+        paletteKey: 'spss_classic',
+        fontFamily: "'Plus Jakarta Sans', 'Noto Sans TC', Arial, sans-serif",
+        titleFontFamily: "'Plus Jakarta Sans', 'Noto Sans TC', Arial, sans-serif",
+        titleSize: 23,
+        labelSize: 16,
+        tickSize: 13,
+        legendSize: 13,
+        lineWidth: 3.2,
+        pointSize: 5.6,
+        showGrid: true,
+        width: 880,
+        height: 500
+      },
+      loro_piana: {
+        label: 'Loro Piana 典藏版',
+        bgColor: isNoc ? '#26201C' : '#F3ECE1',
+        plotBgColor: isNoc ? '#1E1916' : '#EAE0D0',
+        textColor: isNoc ? '#EFE6D8' : '#211B18',
+        frameStyle: 'loro',
+        paletteKey: 'loro_piana',
+        fontFamily: "'Plus Jakarta Sans', 'Noto Sans TC', Arial, sans-serif",
+        titleFontFamily: "'Cormorant Garamond', 'Noto Serif TC', Georgia, serif",
+        titleSize: 18,
+        labelSize: 13,
+        tickSize: 11,
+        legendSize: 11,
+        lineWidth: 2.2,
+        pointSize: 4.2,
+        showGrid: true,
+        width: 780,
+        height: 490
+      }
+    };
+    return presets[presetKey] || presets.loro_piana;
+  }
+
+  function syncStudioInputsFromCfg() {
+    const c = state.chartCustomCfg;
+    document.getElementById('stTitle').value = c.title || '';
+    document.getElementById('stSubtitle').value = c.subtitle || '';
+    document.getElementById('stXLabel').value = c.xLabel || '';
+    document.getElementById('stYLabel').value = c.yLabel || '';
+    document.getElementById('stFontFamily').value = c.fontFamily || "'Plus Jakarta Sans', 'Noto Sans TC', Arial, sans-serif";
+    document.getElementById('stTitleSize').value = c.titleSize ?? 18;
+    document.getElementById('stLabelSize').value = c.labelSize ?? 13;
+    document.getElementById('stTickSize').value = c.tickSize ?? 11;
+    document.getElementById('stLegendSize').value = c.legendSize ?? 11;
+    document.getElementById('stPalette').value = c.paletteKey || 'loro_piana';
+    document.getElementById('stFrameStyle').value = c.frameStyle || 'loro';
+    document.getElementById('stTextColor').value = c.textColor || '#211B18';
+    document.getElementById('stBgColor').value = c.bgColor || '#F3ECE1';
+    document.getElementById('stPlotBgColor').value = c.plotBgColor || '#EAE0D0';
+    document.getElementById('stLineWidth').value = c.lineWidth ?? 2.2;
+    document.getElementById('stPointSize').value = c.pointSize ?? 4.2;
+    document.getElementById('stShowGrid').checked = c.showGrid !== false;
+    document.getElementById('stShowStats').checked = c.showStatsBox !== false;
+    document.getElementById('stXMin').value = c.xMin ?? '';
+    document.getElementById('stXMax').value = c.xMax ?? '';
+    document.getElementById('stXStep').value = c.xStep ?? '';
+    document.getElementById('stYMin').value = c.yMin ?? '';
+    document.getElementById('stYMax').value = c.yMax ?? '';
+    document.getElementById('stYStep').value = c.yStep ?? '';
+
+    document.getElementById('lblTitleSz').textContent = c.titleSize ?? 18;
+    document.getElementById('lblAxisSz').textContent = c.labelSize ?? 13;
+    document.getElementById('lblTickSz').textContent = c.tickSize ?? 11;
+    document.getElementById('lblLegSz').textContent = c.legendSize ?? 11;
+    document.getElementById('lblLineW').textContent = Number(c.lineWidth ?? 2.2).toFixed(1);
+    document.getElementById('lblPtSz').textContent = Number(c.pointSize ?? 4.2).toFixed(1);
+
+    document.querySelectorAll('#chartPresetGrid .preset-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.preset === state.activeChartPreset);
+    });
+    renderColorSwatchInputs();
+  }
+
+  function applyChartPreset(presetKey, silent = false) {
+    state.activeChartPreset = presetKey;
+    const preset = getChartPresetConfig(presetKey);
+    const { label, ...styleProps } = preset;
+    state.chartCustomCfg = {
+      ...state.chartCustomCfg,
+      ...styleProps,
+      customColors: []
+    };
+    syncStudioInputsFromCfg();
+    document.getElementById('pythonSeabornBadge').style.display = 'none';
+    drawActiveChart();
+    if (!silent) toast(`✦ 已套用「${label}」圖表規格（${styleProps.width}×${styleProps.height}）`);
+  }
+
   function mountActiveChart(analysisObj) {
     state.activeAnalysis = analysisObj;
-    const isNoc = state.theme === 'nocturne';
-    const themeOver = isNoc
-      ? { bgColor: '#26201C', plotBgColor: '#1E1916', textColor: '#EFE6D8' }
-      : { bgColor: '#F3ECE1', plotBgColor: '#EAE0D0', textColor: '#211B18' };
-    const def = { ...ChartStudio.defaultConfig(), ...themeOver, ...(analysisObj.chartSpec?.defaults || {}) };
-    state.chartCustomCfg = { ...def, customColors: [] };
+    const presetKey = state.activeChartPreset || 'loro_piana';
+    const { label, ...presetProps } = getChartPresetConfig(presetKey);
+    const specDef = analysisObj.chartSpec?.defaults || {};
+    // Preserve analysis-specific title/axis labels, while honoring active publication preset (SCI/PPT) if selected
+    const baseCfg = presetKey === 'loro_piana'
+      ? { ...ChartStudio.defaultConfig(), ...presetProps, ...specDef }
+      : { ...ChartStudio.defaultConfig(), ...specDef, ...presetProps };
+    state.chartCustomCfg = { ...baseCfg, customColors: [] };
 
-    // Sync UI inputs
-    document.getElementById('stTitle').value = def.title || '';
-    document.getElementById('stSubtitle').value = def.subtitle || '';
-    document.getElementById('stXLabel').value = def.xLabel || '';
-    document.getElementById('stYLabel').value = def.yLabel || '';
-    document.getElementById('stPalette').value = def.paletteKey || 'loro_piana';
-    document.getElementById('stFrameStyle').value = def.frameStyle || 'loro';
-    document.getElementById('stTextColor').value = def.textColor;
-    document.getElementById('stBgColor').value = def.bgColor;
-    document.getElementById('stPlotBgColor').value = def.plotBgColor;
-    document.getElementById('stXMin').value = '';
-    document.getElementById('stXMax').value = '';
-    document.getElementById('stXStep').value = '';
-    document.getElementById('stYMin').value = '';
-    document.getElementById('stYMax').value = '';
-    document.getElementById('stYStep').value = '';
-
-    renderColorSwatchInputs();
+    syncStudioInputsFromCfg();
     injectQuickCopyCard(analysisObj);
     document.getElementById('chartStudioMount').style.display = 'block';
     document.getElementById('pythonSeabornBadge').style.display = 'none';
@@ -2710,8 +2969,9 @@ const App = (() => {
 
   function resetChartStyle() {
     if (!state.activeAnalysis) return;
+    state.activeChartPreset = 'loro_piana';
     mountActiveChart(state.activeAnalysis);
-    toast('已重設圖表樣式');
+    toast('已重設圖表樣式為 Loro Piana 預設值');
   }
 
   function drawActiveChart() {
@@ -3044,6 +3304,7 @@ const App = (() => {
     copyTableFromContainer,
     copyActiveTables,
     copyResultText,
+    applyChartPreset,
     onPaletteChange,
     onCustomSwatch,
     updateChartStyle,

@@ -1463,6 +1463,72 @@ select.form-control {
   margin: 4px 0 6px;
 }
 
+/* Chart Studio Publication Presets */
+.preset-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin-bottom: 14px;
+}
+
+.preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 8px 10px;
+  background: var(--lp-surface-elevated);
+  border: 1px solid var(--lp-border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: var(--transition);
+  font-family: var(--font-sans);
+}
+
+.preset-btn:hover {
+  border-color: var(--lp-kummel);
+  background: var(--lp-kummel-soft);
+  transform: translateY(-1px);
+}
+
+.preset-btn.active {
+  border-color: var(--lp-kummel);
+  border-left: 3px solid var(--lp-kummel);
+  background: var(--lp-kummel-soft);
+  box-shadow: 0 2px 6px rgba(28, 22, 18, 0.08);
+}
+
+.preset-name {
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: var(--lp-ink);
+  line-height: 1.25;
+}
+
+.preset-btn.active .preset-name {
+  color: var(--lp-kummel);
+}
+
+.preset-meta {
+  font-size: 0.67rem;
+  color: var(--lp-taupe);
+  margin-top: 2px;
+  line-height: 1.3;
+}
+
+.wizard-dataset-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  font-size: 0.71rem;
+  color: var(--lp-kummel);
+  background: var(--lp-kummel-soft);
+  border: 1px solid var(--lp-vicuna);
+  border-radius: 99px;
+  margin-left: auto;
+}
+
 /* Quick Copy Results Ribbon */
 .quick-copy-card {
   margin-top: 14px;

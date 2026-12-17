@@ -117,7 +117,7 @@ const ChartStudio = (() => {
   function renderFrameAndAxes(svgParts, cfg, box, xAxis, yAxis, xCatLabels = null) {
     const { left, top, w, h } = box;
     const plotFill = cfg.frameStyle === 'spss_box' ? '#F2F2F2' : (cfg.frameStyle === 'seaborn_despine' ? '#FFFFFF' : cfg.plotBgColor);
-    const axisStroke = cfg.frameStyle === 'spss_box' ? '#000000' : '#4A423D';
+    const axisStroke = (cfg.frameStyle === 'spss_box' || cfg.textColor === '#000000' || cfg.textColor === '#111111') ? '#000000' : '#4A423D';
 
     svgParts.push(`<rect x="${left}" y="${top}" width="${w}" height="${h}" fill="${esc(plotFill)}"/>`);
 
@@ -174,7 +174,8 @@ const ChartStudio = (() => {
       svgParts.push(`<text x="${left + w / 2}" y="${28}" text-anchor="middle" fill="${esc(cfg.textColor)}" font-family="${esc(tFont)}" font-size="${cfg.titleSize}" font-weight="600">${esc(titleStr)}</text>`);
     }
     if (subStr) {
-      svgParts.push(`<text x="${left + w / 2}" y="${48}" text-anchor="middle" fill="#6E635B" font-family="${esc(cfg.fontFamily)}" font-size="${Math.max(10, cfg.labelSize - 1)}">${esc(subStr)}</text>`);
+      const subFill = (cfg.textColor === '#000000' || cfg.textColor === '#111111') ? '#333333' : '#6E635B';
+      svgParts.push(`<text x="${left + w / 2}" y="${48}" text-anchor="middle" fill="${subFill}" font-family="${esc(cfg.fontFamily)}" font-size="${Math.max(10, cfg.labelSize - 1)}">${esc(subStr)}</text>`);
     }
     if (cfg.xLabel) {
       svgParts.push(`<text x="${left + w / 2}" y="${top + h + 44}" text-anchor="middle" fill="${esc(cfg.textColor)}" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.labelSize}" font-weight="600">${esc(cfg.xLabel)}</text>`);

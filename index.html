@@ -328,6 +328,26 @@
           </div>
 
           <div class="studio-panel no-print">
+            <div class="studio-section-title" style="margin-top:0;">0. 期刊投稿一鍵套用規格 (Quick Presets)</div>
+            <div class="preset-grid" id="chartPresetGrid">
+              <button type="button" class="preset-btn" data-preset="sci_single" onclick="App.applyChartPreset('sci_single')">
+                <span class="preset-name">SCI 單欄 (85 mm)</span>
+                <span class="preset-meta">白底黑字 · Arial · 去上右框</span>
+              </button>
+              <button type="button" class="preset-btn" data-preset="sci_double" onclick="App.applyChartPreset('sci_double')">
+                <span class="preset-name">SCI 雙欄 (175 mm)</span>
+                <span class="preset-meta">白底黑字 · 寬幅 · NEJM 配色</span>
+              </button>
+              <button type="button" class="preset-btn" data-preset="ppt_slide" onclick="App.applyChartPreset('ppt_slide')">
+                <span class="preset-name">PPT 簡報大字版</span>
+                <span class="preset-meta">大字高對比 · 粗線寬螢幕</span>
+              </button>
+              <button type="button" class="preset-btn active" data-preset="loro_piana" onclick="App.applyChartPreset('loro_piana')">
+                <span class="preset-name">Loro Piana 典藏版</span>
+                <span class="preset-meta">羊絨質感 · 典雅襯線標題</span>
+              </button>
+            </div>
+
             <div class="studio-section-title">1. 圖表標題與座標軸文字</div>
             <div class="form-group">
               <label class="form-label">主標題 (Title)</label>
