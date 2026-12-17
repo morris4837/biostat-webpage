@@ -11,12 +11,19 @@ const App = (() => {
     rawWorkbook: null,
     rawRows: [],
     rows: [],
-    columns: [], // [{ name, type: 'numeric'|'binary'|'categorical', missing, uniqueCount, levels, desc }]
+    columns: [], // [{ name, type: 'numeric'|'binary'|'categorical', autoType, isOverridden, isNumeric, missing, uniqueCount, levels, desc }]
     missingStrategy: 'none',
+    colTypeOverrides: {}, // { [colName]: 'numeric' | 'binary' | 'categorical' }
+    valueLabels: {},      // { [colName]: { [rawVal]: labelText } }
+    editingLabelCol: null,
+    ingestMode: 'file',
 
     activeScenario: 'two_ind',
     userChosenBranch: 'auto', // 'auto' | 'parametric' | 'nonparametric'
     chartVariant: 'default',
+    wizardOpen: false,
+    wizardState: { goal: null, groups: null, pairing: null },
+    copyLang: 'zh',
 
     medASub: 'km',
     coxMultiSelected: null,
@@ -40,6 +47,7 @@ const App = (() => {
     applyTheme(savedTheme, false);
     loadVaultFromStorage();
     setupDragAndDrop();
+    setupGlobalPasteHandler();
     checkPythonBackend();
     loadSample('clinical_master', true);
   }
@@ -166,7 +174,12 @@ const App = (() => {
     const ext = file.name.split('.').pop().toLowerCase();
     try {
       if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
-        const text = await file.text();
+        const buf = await file.arrayBuffer();
+        let text = new TextDecoder('utf-8').decode(buf);
+        // Auto-fallback to Big5 if UTF-8 produces replacement characters (common in Taiwan Excel/SPSS CSVs)
+        if (text.includes('\uFFFD')) {
+          try { text = new TextDecoder('big5').decode(buf); } catch (_) { /* keep utf-8 */ }
+        }
         const parsed = parseDelimitedText(text, ext === 'tsv' ? '\t' : ',');
         document.getElementById('sheetSelectorWrap').style.display = 'none';
         setRawDataset(file.name, parsed);
@@ -210,10 +223,13 @@ const App = (() => {
     toast(`已切換工作表：${sheetName}`);
   }
 
-  function parseDelimitedText(text, delim = ',') {
-    // Auto-detect tab vs comma if header has tabs
-    const firstLine = text.split(/\r?\n/)[0] || '';
-    if (delim === ',' && firstLine.includes('\t') && !firstLine.includes(',')) delim = '\t';
+  function parseDelimitedText(text, delim = ',', hasHeader = true) {
+    // Auto-detect tab / semicolon / comma if header has tabs or semicolons
+    const firstLine = (text.split(/\r?\n/).find(l => l.trim() !== '') || '');
+    if (delim === ',') {
+      if (firstLine.includes('\t')) delim = '\t';
+      else if (firstLine.includes(';') && !firstLine.includes(',')) delim = ';';
+    }
 
     const rows = [];
     let cur = '', row = [], inQuotes = false;
@@ -238,13 +254,98 @@ const App = (() => {
       row.push(cur.trim());
       if (row.some(c => c !== '')) rows.push(row);
     }
-    if (rows.length < 2) return [];
-    const headers = rows[0].map((h, idx) => h.replace(/^\uFEFF/, '') || `Col_${idx + 1}`);
-    return rows.slice(1).map(r => {
+    if (!rows.length) return [];
+
+    let headers, dataRows;
+    if (hasHeader) {
+      if (rows.length < 2) return [];
+      const seen = {};
+      headers = rows[0].map((h, idx) => {
+        const base = h.replace(/^\uFEFF/, '').trim() || `Var_${idx + 1}`;
+        seen[base] = (seen[base] || 0) + 1;
+        return seen[base] > 1 ? `${base}_${seen[base]}` : base;
+      });
+      dataRows = rows.slice(1);
+    } else {
+      const maxCols = Math.max(...rows.map(r => r.length));
+      headers = Array.from({ length: maxCols }, (_, i) => `Var_${i + 1}`);
+      dataRows = rows;
+    }
+
+    return dataRows.map(r => {
       const obj = {};
       headers.forEach((h, idx) => { obj[h] = r[idx] ?? ''; });
       return obj;
     });
+  }
+
+  /* -------------------- Excel / SPSS Direct Paste Import -------------------- */
+  function switchIngestMode(mode) {
+    state.ingestMode = mode;
+    document.getElementById('ingestTabFile').classList.toggle('active', mode === 'file');
+    document.getElementById('ingestTabPaste').classList.toggle('active', mode === 'paste');
+    document.getElementById('ingestFilePane').style.display = mode === 'file' ? 'block' : 'none';
+    document.getElementById('ingestPastePane').style.display = mode === 'paste' ? 'block' : 'none';
+    if (mode === 'paste') {
+      const ta = document.getElementById('pasteDataInput');
+      if (ta) setTimeout(() => ta.focus(), 40);
+    }
+  }
+
+  function setupGlobalPasteHandler() {
+    document.addEventListener('paste', e => {
+      if (state.activeTab !== 'data') return;
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      const txt = e.clipboardData?.getData('text/plain') || '';
+      if (txt.includes('\t') && txt.includes('\n')) {
+        e.preventDefault();
+        switchIngestMode('paste');
+        document.getElementById('pasteDataInput').value = txt;
+        ingestPastedData();
+      }
+    });
+  }
+
+  function fillPasteExample() {
+    const sample = [
+      'Group_Code\tSex_Code\tAge\tSBP_Pre\tSBP_Post\tCRP_mgL',
+      '1\t1\t58\t148\t131\t4.2',
+      '1\t2\t64\t152\t135\t5.1',
+      '1\t1\t61\t145\t129\t3.8',
+      '1\t2\t55\t139\t126\t2.9',
+      '1\t1\t67\t156\t138\t6.4',
+      '1\t2\t60\t149\t133\t4.5',
+      '2\t1\t59\t146\t142\t7.8',
+      '2\t2\t63\t150\t147\t9.2',
+      '2\t1\t66\t154\t151\t11.4',
+      '2\t2\t57\t141\t139\t6.8',
+      '2\t1\t62\t147\t144\t8.5',
+      '2\t2\t65\t151\t148\t10.1'
+    ].join('\n');
+    document.getElementById('pasteDataInput').value = sample;
+    toast('已填入含數字代碼 (1/2) 之貼上範例，可按「解析並載入資料」試用');
+  }
+
+  function clearPasteInput() {
+    document.getElementById('pasteDataInput').value = '';
+  }
+
+  function ingestPastedData() {
+    const rawText = (document.getElementById('pasteDataInput').value || '').trim();
+    if (!rawText) {
+      toast('請先從 Excel / SPSS 複製資料並貼上至輸入框');
+      return;
+    }
+    const hasHeader = document.getElementById('pasteHasHeader').checked;
+    const parsed = parseDelimitedText(rawText, ',', hasHeader);
+    if (!parsed.length) {
+      toast('無法解析貼上內容，請確認至少包含 2 列（含標題列）且以 Tab 或逗號分隔');
+      return;
+    }
+    document.getElementById('sheetSelectorWrap').style.display = 'none';
+    setRawDataset(`貼上表格資料 (N=${parsed.length})`, parsed);
+    toast(`✓ 已解析並載入貼上資料（${parsed.length} 筆 × ${Object.keys(parsed[0]).length} 欄）`);
   }
 
   function loadSample(key, silent = false) {
@@ -260,8 +361,13 @@ const App = (() => {
   function setRawDataset(name, rawRows) {
     state.datasetName = name;
     state.rawRows = rawRows;
+    state.colTypeOverrides = {};
+    state.valueLabels = {};
+    state.editingLabelCol = null;
     state.coxMultiSelected = null;
     state.regMultiSelected = null;
+    const editor = document.getElementById('valueLabelEditorBox');
+    if (editor) editor.style.display = 'none';
     applyMissingStrategy(document.getElementById('missingStrategy').value, true);
   }
 
@@ -316,6 +422,23 @@ const App = (() => {
       });
     }
 
+    // Apply user-defined value labels (e.g. 1 -> 男性, 2 -> 女性) cleanly on top of processed rows
+    const labeledCols = Object.keys(state.valueLabels);
+    if (labeledCols.length) {
+      processed = processed.map(r => {
+        const out = { ...r };
+        labeledCols.forEach(col => {
+          const map = state.valueLabels[col];
+          if (!map || out[col] === '') return;
+          const rawKey = String(out[col]);
+          if (map[rawKey] !== undefined && map[rawKey] !== '') {
+            out[col] = map[rawKey];
+          }
+        });
+        return out;
+      });
+    }
+
     state.rows = processed;
     profileColumns();
     updateRibbon();
@@ -341,34 +464,161 @@ const App = (() => {
       const numVals = nonEmpty.map(Number).filter(Number.isFinite);
       const isNumeric = nonEmpty.length > 0 && (numVals.length / nonEmpty.length >= 0.88);
 
-      let type = 'categorical';
+      let autoType = 'categorical';
       if (uniq.length === 2) {
-        type = (isNumeric && !uniq.every(u => u === '0' || u === '1')) ? 'numeric' : 'binary';
-        // Even 0/1 numeric can be used as both binary & numeric
-        if (isNumeric && uniq.every(u => u === '0' || u === '1')) type = 'binary';
+        autoType = (isNumeric && !uniq.every(u => u === '0' || u === '1')) ? 'numeric' : 'binary';
+        if (isNumeric && uniq.every(u => u === '0' || u === '1')) autoType = 'binary';
       } else if (isNumeric && uniq.length > 2) {
-        type = 'numeric';
+        autoType = 'numeric';
+      }
+
+      const override = state.colTypeOverrides[name];
+      let type = autoType;
+      let isOverridden = false;
+      if (override) {
+        if (override === 'numeric' && !isNumeric) {
+          type = autoType;
+        } else {
+          type = override;
+          isOverridden = (override !== autoType);
+        }
       }
 
       const desc = isNumeric ? StatsEngine.describeNumeric(numVals) : null;
       const freq = {};
-      if (type !== 'numeric' || uniq.length <= 8) {
+      if (type !== 'numeric' || uniq.length <= 12) {
         nonEmpty.forEach(v => { freq[v] = (freq[v] || 0) + 1; });
       }
 
       return {
         name,
         type,
+        autoType,
+        isOverridden,
         isNumeric,
         nValid: nonEmpty.length,
         missing,
         missingPct: (100 * missing / total),
         uniqueCount: uniq.length,
-        levels: uniq.slice(0, 12),
+        levels: uniq.slice(0, 15),
         freq,
         desc
       };
     });
+  }
+
+  /* -------------------- Manual Column Type Override & Value Labels -------------------- */
+  function setColumnTypeOverride(colName, newType) {
+    const col = state.columns.find(c => c.name === colName);
+    if (!col) return;
+    if (newType === 'numeric' && !col.isNumeric) {
+      toast(`「${colName}」含非數值文字，無法轉為連續數值欄位`);
+      renderDataTab();
+      return;
+    }
+    if (newType === col.autoType) {
+      delete state.colTypeOverrides[colName];
+    } else {
+      state.colTypeOverrides[colName] = newType;
+    }
+    profileColumns();
+    renderDataTab();
+    const labelMap = { numeric: '連續數值', binary: '二元變數', categorical: '多分類別' };
+    toast(`已將「${colName}」切換為「${labelMap[newType]}」，所有檢定選單已同步更新`);
+  }
+
+  function openValueLabelEditor(colName) {
+    state.editingLabelCol = colName;
+    const box = document.getElementById('valueLabelEditorBox');
+    if (!box) return;
+    // Collect unique raw values from rawRows so user always sees the original codes
+    const rawVals = [...new Set(
+      state.rawRows
+        .map(r => r[colName])
+        .filter(v => v !== '' && v !== null && v !== undefined && String(v).trim() !== '' && !['NA', 'NAN', 'NULL'].includes(String(v).trim().toUpperCase()))
+        .map(v => String(v).trim())
+    )].sort((a, b) => {
+      const na = Number(a), nb = Number(b);
+      return (Number.isFinite(na) && Number.isFinite(nb)) ? na - nb : a.localeCompare(b);
+    }).slice(0, 20);
+
+    const existing = state.valueLabels[colName] || {};
+    const itemsHtml = rawVals.map((rv, idx) => `
+      <div class="label-map-item">
+        <span class="label-raw-code" title="原始值：${esc(rv)}">${esc(rv)}</span>
+        <span style="color:var(--lp-taupe);">→</span>
+        <input type="text" class="form-control val-label-inp" data-raw="${esc(rv)}" value="${esc(existing[rv] || '')}" placeholder="輸入顯示標籤（留空沿用原值）" style="padding:5px 9px; font-size:0.8rem;" />
+      </div>
+    `).join('');
+
+    box.innerHTML = `
+      <div class="label-editor-header">
+        <div>
+          <strong style="font-family:var(--font-serif); font-size:1.05rem; color:var(--lp-ink);">代碼標籤對應：${esc(colName)}</strong>
+          <span style="font-size:0.76rem; color:var(--lp-taupe); margin-left:8px;">將原始代碼（如 1 / 2）轉成易讀組名，圖表與表格會同步顯示</span>
+        </div>
+        <div class="btn-group">
+          <button class="btn-lp btn-sm btn-lp-primary" onclick="App.applyValueLabels()">套用標籤</button>
+          <button class="btn-lp btn-sm" onclick="App.clearValueLabels('${esc(colName).replace(/'/g, "\\'")}')">還原原始代碼</button>
+          <button class="btn-lp btn-sm" onclick="App.closeValueLabelEditor()">關閉</button>
+        </div>
+      </div>
+      <div class="label-editor-grid">${itemsHtml}</div>
+    `;
+    box.style.display = 'block';
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function closeValueLabelEditor() {
+    state.editingLabelCol = null;
+    const box = document.getElementById('valueLabelEditorBox');
+    if (box) box.style.display = 'none';
+  }
+
+  function applyValueLabels() {
+    const colName = state.editingLabelCol;
+    if (!colName) return;
+    const map = {};
+    let count = 0;
+    document.querySelectorAll('#valueLabelEditorBox .val-label-inp').forEach(inp => {
+      const rawKey = inp.dataset.raw;
+      const val = inp.value.trim();
+      if (val && val !== rawKey) {
+        map[rawKey] = val;
+        count++;
+      }
+    });
+    if (count > 0) {
+      state.valueLabels[colName] = map;
+      // Automatically ensure this column is treated as binary/categorical if it was numeric
+      const uniqueAfter = new Set(Object.values(map)).size;
+      if (state.colTypeOverrides[colName] === 'numeric') delete state.colTypeOverrides[colName];
+      const curCol = state.columns.find(c => c.name === colName);
+      if (curCol && curCol.type === 'numeric') {
+        state.colTypeOverrides[colName] = curCol.uniqueCount === 2 ? 'binary' : 'categorical';
+      }
+      toast(`✓ 已套用「${colName}」${count} 組代碼標籤`);
+    } else {
+      delete state.valueLabels[colName];
+      toast(`已清空「${colName}」的自訂標籤`);
+    }
+    closeValueLabelEditor();
+    applyMissingStrategy(state.missingStrategy, true);
+  }
+
+  function clearValueLabels(colName) {
+    delete state.valueLabels[colName];
+    closeValueLabelEditor();
+    applyMissingStrategy(state.missingStrategy, true);
+    toast(`已還原「${colName}」為原始代碼`);
+  }
+
+  function resetColumnOverrides() {
+    state.colTypeOverrides = {};
+    state.valueLabels = {};
+    closeValueLabelEditor();
+    applyMissingStrategy(state.missingStrategy, true);
+    toast('已重設所有手動欄位型別與代碼標籤');
   }
 
   function updateRibbon() {
@@ -397,10 +647,13 @@ const App = (() => {
       <div class="kpi-tile"><div class="kpi-label">總缺失格數</div><div class="kpi-value">${totalMissing}</div><div class="kpi-sub">可於上方切換插補</div></div>
     `;
 
+    // Toggle reset button visibility
+    const hasMetaEdits = Object.keys(state.colTypeOverrides).length > 0 || Object.keys(state.valueLabels).length > 0;
+    const resetBtn = document.getElementById('btnResetColMeta');
+    if (resetBtn) resetBtn.style.display = hasMetaEdits ? 'inline-flex' : 'none';
+
     // Column Profiler Table
     const rowsHtml = state.columns.map(c => {
-      const badgeCls = c.type === 'numeric' ? 'badge-param' : (c.type === 'binary' ? 'badge-nonparam' : 'badge-cat');
-      const badgeTxt = c.type === 'numeric' ? '連續數值' : (c.type === 'binary' ? '二元變數' : '多分類別');
       let summary = '';
       let normCell = '—';
       if (c.desc && c.type === 'numeric') {
@@ -414,9 +667,24 @@ const App = (() => {
         summary = topFreq || `${c.uniqueCount} 個相異值`;
       }
 
+      const safeColJs = esc(c.name).replace(/'/g, "\\'");
+      const hasLabels = Boolean(state.valueLabels[c.name] && Object.keys(state.valueLabels[c.name]).length);
+      const canLabel = (c.type !== 'numeric' && c.uniqueCount <= 20) || c.uniqueCount <= 12;
+      const typeSelectHtml = `
+        <div class="col-type-cell">
+          <select class="type-select-inline type-${c.type}" aria-label="切換 ${esc(c.name)} 欄位型別" onchange="App.setColumnTypeOverride('${safeColJs}', this.value)">
+            <option value="numeric" ${c.type === 'numeric' ? 'selected' : ''} ${!c.isNumeric ? 'disabled title="此欄含非數值文字"' : ''}>連續數值</option>
+            <option value="binary" ${c.type === 'binary' ? 'selected' : ''}>二元變數</option>
+            <option value="categorical" ${c.type === 'categorical' ? 'selected' : ''}>多分類別</option>
+          </select>
+          ${c.isOverridden ? '<span class="type-manual-tag" title="已手動覆寫欄位型別">手動</span>' : ''}
+          ${canLabel ? `<button type="button" class="btn-label-chip ${hasLabels ? 'has-labels' : ''}" onclick="App.openValueLabelEditor('${safeColJs}')" title="將代碼（如 1/2/3）對應成中文或英文組名">${hasLabels ? '✓ 已設標籤' : '代碼標籤'}</button>` : ''}
+        </div>
+      `;
+
       return `<tr>
         <td><strong>${esc(c.name)}</strong></td>
-        <td><span class="badge ${badgeCls}">${badgeTxt}</span></td>
+        <td>${typeSelectHtml}</td>
         <td class="num-right">${c.nValid}</td>
         <td class="num-right">${c.missing > 0 ? `<span class="sig-val">${c.missing} (${c.missingPct.toFixed(1)}%)</span>` : '0 (0.0%)'}</td>
         <td>${summary}</td>
@@ -428,7 +696,7 @@ const App = (() => {
       <table class="lp-table">
         <thead>
           <tr>
-            <th>欄位名稱</th><th>自動辨識型別</th><th class="num-right">有效 N</th><th class="num-right">缺失 N (%)</th>
+            <th>欄位名稱</th><th>欄位型別（可手動切換）</th><th class="num-right">有效 N</th><th class="num-right">缺失 N (%)</th>
             <th>描述統計摘要（Mean±SD / Median(IQR) / 類別分佈）</th><th>常態性診斷 (Shapiro W')</th>
           </tr>
         </thead>
@@ -470,13 +738,21 @@ const App = (() => {
   }
 
   function saveProfileToVault() {
-    const htmlTable = document.getElementById('columnProfileTable').innerHTML;
+    const container = document.getElementById('columnProfileTable');
+    const clone = container.cloneNode(true);
+    clone.querySelectorAll('select').forEach(sel => {
+      const span = document.createElement('span');
+      span.className = 'badge badge-cat';
+      span.textContent = sel.options[sel.selectedIndex]?.text || sel.value || '';
+      sel.replaceWith(span);
+    });
+    clone.querySelectorAll('button, .type-manual-tag').forEach(el => el.remove());
     pushToVault({
       moduleTitle: '資料集欄位辨識與基線描述統計總表 (Table 1 Profile)',
       subtitle: `${state.datasetName} (N = ${state.rows.length})`,
       rationaleHtml: `共分析 ${state.rows.length} 筆樣本、${state.columns.length} 個變數。連續變數呈現 Mean ± SD、Median (IQR) 及 Shapiro-Francia 常態性檢定結果；類別變數呈現各水準人數與百分比。`,
-      tablesHtml: htmlTable,
-      interpretation: '已完成全變數自動型別辨識與常態性篩檢，作為後續有母數或無母數檢定選擇之依據。',
+      tablesHtml: clone.innerHTML,
+      interpretation: '已完成全變數型別辨識與常態性篩檢，作為後續有母數或無母數檢定選擇之依據。',
       chartSvg: ''
     });
   }
@@ -495,6 +771,245 @@ const App = (() => {
     return colList.map(c => `<option value="${esc(c)}" ${c === chosen ? 'selected' : ''}>${esc(c)}</option>`).join('');
   }
 
+  /* -------------------- 3-STEP TEST FINDER WIZARD -------------------- */
+  function toggleTestWizard(forceState = null) {
+    state.wizardOpen = forceState !== null ? forceState : !state.wizardOpen;
+    const body = document.getElementById('testWizardBody');
+    const btn = document.getElementById('wizardToggleBtn');
+    if (body) body.style.display = state.wizardOpen ? 'block' : 'none';
+    if (btn) btn.textContent = state.wizardOpen ? '收合精靈 ▴' : '開啟引導精靈 ▾';
+    if (state.wizardOpen) renderTestWizard();
+  }
+
+  function wizardReset() {
+    state.wizardState = { goal: null, groups: null, pairing: null };
+    renderTestWizard();
+  }
+
+  function wizardPick(key, val) {
+    state.wizardState[key] = val;
+    if (key === 'goal') {
+      state.wizardState.groups = null;
+      state.wizardState.pairing = null;
+    } else if (key === 'groups') {
+      state.wizardState.pairing = null;
+    }
+    renderTestWizard();
+  }
+
+  function wizardApply(targetTab, targetKey, extra = null) {
+    if (targetTab === 'map') {
+      selectScenario(targetKey);
+      if (extra === 'mcnemar') {
+        const chk = document.getElementById('mcCatPaired');
+        if (chk) { chk.checked = true; runMapAnalysis(); }
+      }
+      toggleTestWizard(false);
+      document.getElementById('mapControls')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast('✦ 已依引導精靈自動切換至建議檢定並完成運算');
+    } else if (targetTab === 'medA') {
+      state.medASub = targetKey;
+      switchTab('medA');
+      document.querySelectorAll('[data-sub]').forEach(b => b.classList.toggle('active', b.dataset.sub === targetKey));
+      toast('✦ 已跳轉至「03 存活迴歸」對應模組');
+    } else if (targetTab === 'medB') {
+      state.medBSub = targetKey;
+      switchTab('medB');
+      document.querySelectorAll('[data-subB]').forEach(b => b.classList.toggle('active', b.dataset.subb === targetKey));
+      toast('✦ 已跳轉至「04 臨床指標」對應模組');
+    }
+  }
+
+  function renderTestWizard() {
+    const body = document.getElementById('testWizardBody');
+    if (!body) return;
+    const ws = state.wizardState;
+
+    // Determine current step and recommendation if complete
+    let rec = null;
+    if (ws.goal === 'one_sample') {
+      rec = {
+        tab: 'map', key: 'one_sample',
+        title: '單一樣本 t 檢定 ↔ Wilcoxon 符號等級檢定',
+        reason: '適合將「單一組連續數值」與已知臨床標準值或參考值 μ₀ 進行比較；系統會自動檢查常態性並建議有母數或無母數。'
+      };
+    } else if (ws.goal === 'corr_pair') {
+      rec = {
+        tab: 'map', key: 'corr_pair',
+        title: 'Pearson 相關 / 線性迴歸 ↔ Spearman ρ / Kendall τ',
+        reason: '適合檢驗「兩個連續數值變數」之間的線性或單調關聯強度與迴歸斜率。'
+      };
+    } else if (ws.goal === 'cat_cross' && ws.pairing === 'ind') {
+      rec = {
+        tab: 'map', key: 'cat_cross',
+        title: 'Pearson 卡方檢定 (χ²) ↔ Fisher 精確檢定',
+        reason: '適合分析「兩個獨立類別變數」之列聯表比例差異；當任一細格期望值 < 5 時系統會自動改建議 Fisher 精確檢定。'
+      };
+    } else if (ws.goal === 'cat_cross' && ws.pairing === 'paired') {
+      rec = {
+        tab: 'map', key: 'cat_cross', extra: 'mcnemar',
+        title: 'McNemar 配對卡方檢定',
+        reason: '適合「同一批受試者」在前後測的二元類別狀態變化（例如治療前陽性/陰性 vs 治療後陽性/陰性）。'
+      };
+    } else if (ws.goal === 'compare_num' && ws.groups === 'two' && ws.pairing === 'ind') {
+      rec = {
+        tab: 'map', key: 'two_ind',
+        title: 'Student / Welch 獨立 t 檢定 ↔ Mann-Whitney U 檢定',
+        reason: '適合比較「兩組不同受試者」的連續數值差異；系統會同時檢查常態性與 Levene 變異數同質性。'
+      };
+    } else if (ws.goal === 'compare_num' && ws.groups === 'two' && ws.pairing === 'paired') {
+      rec = {
+        tab: 'map', key: 'two_paired',
+        title: '配對樣本 t 檢定 ↔ Wilcoxon 符號等級檢定',
+        reason: '適合比較「同一批受試者」在兩個時間點（如前測 vs 後測）的連續數值變化。'
+      };
+    } else if (ws.goal === 'compare_num' && ws.groups === 'multi' && ws.pairing === 'ind') {
+      rec = {
+        tab: 'map', key: 'multi_ind',
+        title: '單因子 ANOVA / Welch ANOVA ↔ Kruskal-Wallis H（含事後檢定）',
+        reason: '適合比較「三組以上不同受試者」的連續數值差異，並自動執行 Tukey HSD / Bonferroni / Dunn 兩兩事後比較。'
+      };
+    } else if (ws.goal === 'compare_num' && ws.groups === 'multi' && ws.pairing === 'paired') {
+      rec = {
+        tab: 'map', key: 'rm_multi',
+        title: '重複測量 ANOVA ↔ Friedman 檢定',
+        reason: '適合追蹤「同一批受試者」在三個以上時間點（如基線 → 第 4 週 → 第 12 週）的連續數值變化。'
+      };
+    } else if (ws.goal === 'medical' && ws.groups) {
+      const medMap = {
+        km: { tab: 'medA', key: 'km', title: 'Kaplan-Meier 存活曲線 ＋ Log-Rank 檢定', reason: '適合具追蹤時間與設限 (Censoring) 之存活分析，自動產生中位存活時間與風險人數表。' },
+        cox: { tab: 'medA', key: 'cox', title: 'Cox 比例風險迴歸（Crude vs Adjusted HR 並排表）', reason: '適合在校正年齡、期別等干擾因子後，估算各危險因子之調整後風險比 (Adjusted HR) 與森林圖。' },
+        risk2x2: { tab: 'medB', key: 'risk2x2', title: '2×2 表流行病學風險指標 (RR / OR / 風險差 / NNT)', reason: '適合評估暴露／治療組與對照組之發病風險比、勝算比與需治療人數 (NNT)。' },
+        roc: { tab: 'medB', key: 'roc', title: '診斷檢測評估 (ROC 曲線 / AUC / 最佳 Youden 切點)', reason: '適合評估連續生物標記或檢驗分數對疾病陽性的診斷準確度與最佳切點。' },
+        power: { tab: 'medB', key: 'power', title: '樣本數與統計檢定力估算器 (Sample Size & Power)', reason: '適合研究設計階段估算所需收案人數與檢定力曲線（支援 t 檢定、ANOVA、比例與存活 HR）。' }
+      };
+      rec = medMap[ws.groups] || null;
+    }
+
+    const step1Cls = !ws.goal ? 'active' : 'done';
+    const step2Cls = rec ? 'done' : (ws.goal && !ws.groups && ws.goal !== 'cat_cross' ? 'active' : (ws.goal === 'cat_cross' && !ws.pairing ? 'active' : (ws.groups ? 'done' : '')));
+    const step3Cls = rec ? 'done' : (ws.goal === 'compare_num' && ws.groups && !ws.pairing ? 'active' : '');
+
+    let contentHtml = '';
+    if (rec) {
+      const extraArg = rec.extra ? `, '${rec.extra}'` : '';
+      contentHtml = `
+        <div class="wizard-result-box">
+          <div style="font-size:0.74rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--lp-sage); font-weight:700;">✓ 推薦檢定方法</div>
+          <div class="wizard-result-name">${esc(rec.title)}</div>
+          <p style="margin:0 0 14px; font-size:0.84rem; color:var(--lp-ink-secondary);">${esc(rec.reason)}</p>
+          <div class="btn-group">
+            <button type="button" class="btn-lp btn-lp-primary" onclick="App.wizardApply('${rec.tab}', '${rec.key}'${extraArg})">✦ 立即套用此檢定</button>
+            <button type="button" class="btn-lp" onclick="App.wizardReset()">重新回答</button>
+          </div>
+        </div>`;
+    } else if (!ws.goal) {
+      contentHtml = `
+        <h4 class="wizard-question">第 1 步：你的研究問題主要是哪一種？</h4>
+        <div class="wizard-options">
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'compare_num')">
+            <div class="wizard-opt-title">① 比較不同組別／時間點的「數值」差異</div>
+            <div class="wizard-opt-desc">例如：比較兩組血壓、三組藥物療效、治療前後數值變化</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'corr_pair')">
+            <div class="wizard-opt-title">② 看兩個「連續數值」之間的相關或迴歸</div>
+            <div class="wizard-opt-desc">例如：年齡與發炎指標 CRP、BMI 與血壓是否正相關</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'cat_cross')">
+            <div class="wizard-opt-title">③ 看兩個「類別變數」的比例關聯（列聯表）</div>
+            <div class="wizard-opt-desc">例如：吸菸與否 × 肺癌期別、組別 × 併發症發生率</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'one_sample')">
+            <div class="wizard-opt-title">④ 單一組數值 vs 已知「標準值 / 基準值」</div>
+            <div class="wizard-opt-desc">例如：本院病人平均收縮壓是否高於標準值 130 mmHg</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('goal', 'medical')">
+            <div class="wizard-opt-title">⑤ 存活分析 (KM/Cox)、診斷 ROC、RR/OR 或樣本數</div>
+            <div class="wizard-opt-desc">臨床研究專用模組：存活曲線、多變項 HR、AUC 切點與收案估算</div>
+          </button>
+        </div>`;
+    } else if (ws.goal === 'compare_num' && !ws.groups) {
+      contentHtml = `
+        <h4 class="wizard-question">第 2 步：有幾個組別（或幾個測量時間點）要比較？</h4>
+        <div class="wizard-options">
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'two')">
+            <div class="wizard-opt-title">2 組（或 2 個時間點）</div>
+            <div class="wizard-opt-desc">例如：治療組 vs 對照組、高表現 vs 低表現、前測 vs 後測</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'multi')">
+            <div class="wizard-opt-title">3 組以上（或 3 個以上時間點）</div>
+            <div class="wizard-opt-desc">例如：安慰劑 vs 標準治療 vs 新藥、基線 → 第 4 週 → 第 12 週</div>
+          </button>
+        </div>
+        <div style="margin-top:10px;"><button type="button" class="btn-lp btn-sm" onclick="App.wizardReset()">← 返回第 1 步</button></div>`;
+    } else if (ws.goal === 'compare_num' && ws.groups && !ws.pairing) {
+      contentHtml = `
+        <h4 class="wizard-question">第 3 步：資料是「不同人分組」還是「同一批人重複測量」？</h4>
+        <div class="wizard-options">
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('pairing', 'ind')">
+            <div class="wizard-opt-title">不同受試者（獨立樣本）</div>
+            <div class="wizard-opt-desc">每個組別由不同人組成，彼此獨立</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('pairing', 'paired')">
+            <div class="wizard-opt-title">同一批人重複測量（配對／前後測）</div>
+            <div class="wizard-opt-desc">同一位病人量測多次（如治療前、治療後）或 1:1 配對研究</div>
+          </button>
+        </div>
+        <div style="margin-top:10px;"><button type="button" class="btn-lp btn-sm" onclick="App.wizardPick('groups', null)">← 返回第 2 步</button></div>`;
+    } else if (ws.goal === 'cat_cross' && !ws.pairing) {
+      contentHtml = `
+        <h4 class="wizard-question">第 2 步：這兩個類別變數是「同一批人前後測」嗎？</h4>
+        <div class="wizard-options">
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('pairing', 'ind')">
+            <div class="wizard-opt-title">否，一般獨立類別關聯</div>
+            <div class="wizard-opt-desc">比較不同組別的發生比例（卡方檢定 / Fisher 精確檢定）</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('pairing', 'paired')">
+            <div class="wizard-opt-title">是，同一批人前後測的二元狀態</div>
+            <div class="wizard-opt-desc">檢驗同一批人治療前後陽性率是否改變（McNemar 檢定）</div>
+          </button>
+        </div>
+        <div style="margin-top:10px;"><button type="button" class="btn-lp btn-sm" onclick="App.wizardReset()">← 返回第 1 步</button></div>`;
+    } else if (ws.goal === 'medical' && !ws.groups) {
+      contentHtml = `
+        <h4 class="wizard-question">第 2 步：請問要進入哪一個臨床研究進階模組？</h4>
+        <div class="wizard-options">
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'km')">
+            <div class="wizard-opt-title">Kaplan-Meier 存活曲線</div>
+            <div class="wizard-opt-desc">比較組間存活時間與 Log-Rank 檢定＋風險人數表</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'cox')">
+            <div class="wizard-opt-title">Cox 比例風險迴歸 (HR)</div>
+            <div class="wizard-opt-desc">單變項 vs 多變項調整後風險比並排表＋森林圖</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'risk2x2')">
+            <div class="wizard-opt-title">2×2 表風險指標 (RR / OR / NNT)</div>
+            <div class="wizard-opt-desc">相對風險、勝算比、風險差與需治療人數</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'roc')">
+            <div class="wizard-opt-title">ROC 曲線與診斷切點 (AUC)</div>
+            <div class="wizard-opt-desc">評估生物標記敏感度、特異度、PPV/NPV 與 Youden 切點</div>
+          </button>
+          <button type="button" class="wizard-opt-btn" onclick="App.wizardPick('groups', 'power')">
+            <div class="wizard-opt-title">樣本數與檢定力估算器</div>
+            <div class="wizard-opt-desc">開案前計算每組需收案人數與 Power 曲線</div>
+          </button>
+        </div>
+        <div style="margin-top:10px;"><button type="button" class="btn-lp btn-sm" onclick="App.wizardReset()">← 返回第 1 步</button></div>`;
+    }
+
+    body.innerHTML = `
+      <div class="wizard-steps-bar">
+        <span class="wizard-step-pill ${step1Cls}">Step 1 · 研究目的</span>
+        <span style="color:var(--lp-muted);">→</span>
+        <span class="wizard-step-pill ${step2Cls}">Step 2 · 組數 / 模組</span>
+        <span style="color:var(--lp-muted);">→</span>
+        <span class="wizard-step-pill ${step3Cls}">Step 3 · 獨立或配對</span>
+      </div>
+      ${contentHtml}
+    `;
+  }
+
   function selectScenario(sc) {
     state.activeScenario = sc;
     state.userChosenBranch = 'auto';
@@ -505,10 +1020,12 @@ const App = (() => {
 
   function renderMapControls() {
     const sc = state.activeScenario;
-    const numCols = getColsByFilter(c => c.isNumeric && c.uniqueCount > 2);
-    const twoGrpCols = getColsByFilter(c => c.uniqueCount === 2);
-    const multiGrpCols = getColsByFilter(c => c.uniqueCount >= 3 && c.uniqueCount <= 10);
-    const catCols = getColsByFilter(c => c.uniqueCount >= 2 && c.uniqueCount <= 10);
+    const strictNum = getColsByFilter(c => c.type === 'numeric');
+    const numCols = strictNum.length ? strictNum : getColsByFilter(c => c.isNumeric && c.uniqueCount > 2);
+    const twoGrpCols = getColsByFilter(c => (c.type === 'binary' && c.uniqueCount === 2) || (c.type !== 'numeric' && c.uniqueCount === 2));
+    const multiGrpCols = getColsByFilter(c => c.type === 'categorical' && c.uniqueCount >= 3 && c.uniqueCount <= 20);
+    const catCols = getColsByFilter(c => c.type !== 'numeric' && c.uniqueCount >= 2 && c.uniqueCount <= 20);
+    const fallbackCat = catCols.length ? catCols : getColsByFilter(c => c.uniqueCount >= 2 && c.uniqueCount <= 12);
 
     let html = '';
     if (sc === 'one_sample') {
@@ -522,7 +1039,7 @@ const App = (() => {
     } else if (sc === 'two_ind') {
       html = `
         <div class="form-group"><label class="form-label">二元分組變數 (2 Groups)</label>
-          <select id="mcGrp2" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(twoGrpCols.length ? twoGrpCols : catCols, ['ALK_Expression_Group', 'Binary_Cohort', 'Tumor_Stage', 'Sex'])}</select>
+          <select id="mcGrp2" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(twoGrpCols.length ? twoGrpCols : fallbackCat, ['ALK_Expression_Group', 'Binary_Cohort', 'Tumor_Stage', 'Sex'])}</select>
         </div>
         <div class="form-group"><label class="form-label">比較連續依變數</label>
           <select id="mcNum1" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(numCols, ['Serum_Biomarker', 'IL6_Pre', 'Week12_BP', 'OS_Months'])}</select>
@@ -546,7 +1063,7 @@ const App = (() => {
     } else if (sc === 'multi_ind') {
       html = `
         <div class="form-group"><label class="form-label">多組分組變數 (3+ Groups)</label>
-          <select id="mcGrpK" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(multiGrpCols.length ? multiGrpCols : catCols, ['Treatment_Arm', 'Severity_Group'])}</select>
+          <select id="mcGrpK" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(multiGrpCols.length ? multiGrpCols : fallbackCat, ['Treatment_Arm', 'Severity_Group'])}</select>
         </div>
         <div class="form-group"><label class="form-label">比較連續依變數</label>
           <select id="mcNum1" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(numCols, ['Week12_BP', 'IL6_Pre', 'Serum_Biomarker'])}</select>
@@ -578,10 +1095,10 @@ const App = (() => {
     } else if (sc === 'cat_cross') {
       html = `
         <div class="form-group"><label class="form-label">列變數 (Row Category)</label>
-          <select id="mcCat1" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(catCols, ['Smoking_Status', 'Severity_Group', 'Treatment_Arm'])}</select>
+          <select id="mcCat1" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(fallbackCat, ['Smoking_Status', 'Severity_Group', 'Treatment_Arm'])}</select>
         </div>
         <div class="form-group"><label class="form-label">欄變數 (Column Category)</label>
-          <select id="mcCat2" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(catCols, ['Tumor_Stage', 'ICU_Admission', 'Disease_Progression'])}</select>
+          <select id="mcCat2" class="form-control" onchange="App.runMapAnalysis()">${buildOptions(fallbackCat, ['Tumor_Stage', 'ICU_Admission', 'Disease_Progression'])}</select>
         </div>
         <label class="checkbox-item" style="margin-bottom:10px;">
           <input type="checkbox" id="mcCatPaired" onchange="App.runMapAnalysis()" /> 此為配對前後測二元類別（啟用 McNemar 檢定）
@@ -672,12 +1189,19 @@ const App = (() => {
         area.innerHTML = tbl;
 
         const chosenP = dec.finalChoice === 'parametric' ? res.parametric.p : res.nonparametric.p;
+        const pTxtEn = StatsEngine.fmtPPlain(chosenP);
+        const pClauseEn = pTxtEn.startsWith('<') ? `p ${pTxtEn}` : `p = ${pTxtEn}`;
+        const enText = dec.finalChoice === 'parametric'
+          ? `A one-sample t-test (n = ${res.desc.n}) showed that the mean ${col} (${res.desc.mean.toFixed(2)} ± ${res.desc.sd.toFixed(2)}) ${chosenP < 0.05 ? 'differed significantly from' : 'did not differ significantly from'} the reference value of ${mu0} (t(${res.parametric.df}) = ${res.parametric.stat.toFixed(3)}, ${pClauseEn}, Cohen's d = ${res.parametric.effect.toFixed(2)}).`
+          : `A one-sample Wilcoxon signed-rank test (n = ${res.desc.n}) showed that the median ${col} (${res.desc.median.toFixed(2)}, IQR ${res.desc.q1.toFixed(2)}–${res.desc.q3.toFixed(2)}) ${chosenP < 0.05 ? 'differed significantly from' : 'did not differ significantly from'} the reference value of ${mu0} (W = ${res.nonparametric.stat.toFixed(1)}, z = ${res.nonparametric.z.toFixed(3)}, ${pClauseEn}, r = ${res.nonparametric.effect.toFixed(3)}).`;
+
         mountActiveChart({
           moduleTitle: `單一樣本檢定：${col} vs 基準值 ${mu0}`,
           subtitle: `${state.datasetName} (n = ${res.desc.n})`,
           rationaleHtml: dec.html,
           tablesHtml: tbl,
-          interpretation: `${col} 平均值為 ${res.desc.mean.toFixed(2)} ± ${res.desc.sd.toFixed(2)}，中位數為 ${res.desc.median.toFixed(2)}。採用${dec.finalChoice === 'parametric' ? '單一樣本 t 檢定' : 'Wilcoxon 符號等級檢定'}與基準值 ${mu0} 比較，p = ${StatsEngine.fmtPPlain(chosenP)}（${chosenP < 0.05 ? '達統計顯著差異' : '未達統計顯著差異'}）。`,
+          interpretation: `${col}（n = ${res.desc.n}）平均值為 ${res.desc.mean.toFixed(2)} ± ${res.desc.sd.toFixed(2)}，中位數為 ${res.desc.median.toFixed(2)}（IQR: ${res.desc.q1.toFixed(2)}–${res.desc.q3.toFixed(2)}）。採用${dec.finalChoice === 'parametric' ? `單一樣本 t 檢定（t(${res.parametric.df}) = ${res.parametric.stat.toFixed(3)}）` : `Wilcoxon 符號等級檢定（W = ${res.nonparametric.stat.toFixed(1)}, z = ${res.nonparametric.z.toFixed(3)}）`}與基準值 ${mu0} 比較，p = ${StatsEngine.fmtPPlain(chosenP)}（${chosenP < 0.05 ? '達統計顯著差異' : '未達統計顯著差異'}）。`,
+          interpretationEn: enText,
           chartSpec: {
             type: 'boxplot',
             groups: [{ label: col, values: vals }],
@@ -756,12 +1280,24 @@ const App = (() => {
           ? `${res.equalVar ? 'Student' : 'Welch'} t = ${activeT.t.toFixed(3)}, p = ${StatsEngine.fmtPPlain(activeT.p)} (Cohen's d = ${activeT.cohenD.toFixed(2)})`
           : `Mann-Whitney U = ${res.mannWhitney.U.toFixed(1)}, z = ${res.mannWhitney.z.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.mannWhitney.p)}`;
 
+        const gA = res.groups[0], gB = res.groups[1];
+        const chosenP2 = dec.finalChoice === 'parametric' ? activeT.p : res.mannWhitney.p;
+        const p2Txt = StatsEngine.fmtPPlain(chosenP2);
+        const p2Clause = p2Txt.startsWith('<') ? `p ${p2Txt}` : `p = ${p2Txt}`;
+        const zhText2 = dec.finalChoice === 'parametric'
+          ? `比較 ${gCol} 兩組之 ${yCol}：${gA.label}（n = ${gA.n}）平均值為 ${gA.mean.toFixed(2)} ± ${gA.sd.toFixed(2)}，${gB.label}（n = ${gB.n}）為 ${gB.mean.toFixed(2)} ± ${gB.sd.toFixed(2)}；採 ${res.equalVar ? 'Student' : 'Welch'} 獨立樣本 t 檢定顯示兩組${chosenP2 < 0.05 ? '具統計顯著差異' : '無統計顯著差異'}（t = ${activeT.t.toFixed(3)}, ${p2Clause}, 平均差 = ${activeT.diff.toFixed(2)}, 95% CI: ${activeT.ciLow.toFixed(2)}–${activeT.ciHigh.toFixed(2)}, Cohen's d = ${activeT.cohenD.toFixed(2)}）。`
+          : `比較 ${gCol} 兩組之 ${yCol}：${gA.label}（n = ${gA.n}）中位數為 ${gA.median.toFixed(2)}（IQR: ${gA.q1.toFixed(2)}–${gA.q3.toFixed(2)}），${gB.label}（n = ${gB.n}）為 ${gB.median.toFixed(2)}（IQR: ${gB.q1.toFixed(2)}–${gB.q3.toFixed(2)}）；採 Mann-Whitney U 檢定顯示兩組${chosenP2 < 0.05 ? '具統計顯著差異' : '無統計顯著差異'}（U = ${res.mannWhitney.U.toFixed(1)}, z = ${res.mannWhitney.z.toFixed(3)}, ${p2Clause}, rank-biserial r = ${res.mannWhitney.rankBiserial.toFixed(3)}）。`;
+        const enText2 = dec.finalChoice === 'parametric'
+          ? `An independent-samples ${res.equalVar ? "Student's" : "Welch's"} t-test revealed ${chosenP2 < 0.05 ? 'a statistically significant difference' : 'no statistically significant difference'} in ${yCol} between ${gA.label} (n = ${gA.n}, ${gA.mean.toFixed(2)} ± ${gA.sd.toFixed(2)}) and ${gB.label} (n = ${gB.n}, ${gB.mean.toFixed(2)} ± ${gB.sd.toFixed(2)}; t(${res.equalVar ? activeT.df : activeT.df.toFixed(1)}) = ${activeT.t.toFixed(3)}, ${p2Clause}, mean difference = ${activeT.diff.toFixed(2)}, 95% CI ${activeT.ciLow.toFixed(2)} to ${activeT.ciHigh.toFixed(2)}, Cohen's d = ${activeT.cohenD.toFixed(2)}).`
+          : `A Mann-Whitney U test showed ${chosenP2 < 0.05 ? 'a statistically significant difference' : 'no statistically significant difference'} in ${yCol} between ${gA.label} (n = ${gA.n}, median ${gA.median.toFixed(2)}, IQR ${gA.q1.toFixed(2)}–${gA.q3.toFixed(2)}) and ${gB.label} (n = ${gB.n}, median ${gB.median.toFixed(2)}, IQR ${gB.q1.toFixed(2)}–${gB.q3.toFixed(2)}; U = ${res.mannWhitney.U.toFixed(1)}, z = ${res.mannWhitney.z.toFixed(3)}, ${p2Clause}, rank-biserial r = ${res.mannWhitney.rankBiserial.toFixed(3)}).`;
+
         mountActiveChart({
           moduleTitle: `兩組獨立比較：${yCol} by ${gCol}`,
           subtitle: `${levels[0]} (n=${res.groups[0].n}) vs ${levels[1]} (n=${res.groups[1].n})`,
           rationaleHtml: dec.html,
           tablesHtml: tbl,
-          interpretation: `比較 ${levels[0]} 與 ${levels[1]} 之 ${yCol}：${statLine}。`,
+          interpretation: zhText2,
+          interpretationEn: enText2,
           chartSpec: {
             type: cType,
             groups: res.groups,
@@ -821,12 +1357,23 @@ const App = (() => {
           ? `Paired t = ${res.parametric.t.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.parametric.p)} (Δ = ${res.parametric.meanDiff.toFixed(2)})`
           : `Wilcoxon W = ${res.nonparametric.W.toFixed(1)}, p = ${StatsEngine.fmtPPlain(res.nonparametric.p)}`;
 
+        const pPair = dec.finalChoice === 'parametric' ? res.parametric.p : res.nonparametric.p;
+        const pPairTxt = StatsEngine.fmtPPlain(pPair);
+        const pPairClause = pPairTxt.startsWith('<') ? `p ${pPairTxt}` : `p = ${pPairTxt}`;
+        const zhPair = dec.finalChoice === 'parametric'
+          ? `配對比較 ${c1}（${res.g1.mean.toFixed(2)} ± ${res.g1.sd.toFixed(2)}）與 ${c2}（${res.g2.mean.toFixed(2)} ± ${res.g2.sd.toFixed(2)}，共 ${res.n} 對）：配對樣本 t 檢定顯示前後測${pPair < 0.05 ? '具統計顯著變化' : '無統計顯著變化'}（平均差值 = ${res.parametric.meanDiff.toFixed(2)}, 95% CI: ${res.parametric.ciLow.toFixed(2)}–${res.parametric.ciHigh.toFixed(2)}, t(${res.parametric.df}) = ${res.parametric.t.toFixed(3)}, ${pPairClause}, Cohen's dz = ${res.parametric.dz.toFixed(2)}）。`
+          : `配對比較 ${c1}（中位數 ${res.g1.median.toFixed(2)}, IQR: ${res.g1.q1.toFixed(2)}–${res.g1.q3.toFixed(2)}）與 ${c2}（中位數 ${res.g2.median.toFixed(2)}, IQR: ${res.g2.q1.toFixed(2)}–${res.g2.q3.toFixed(2)}，共 ${res.n} 對）：Wilcoxon 符號等級檢定顯示前後測${pPair < 0.05 ? '具統計顯著變化' : '無統計顯著變化'}（W = ${res.nonparametric.W.toFixed(1)}, z = ${res.nonparametric.z.toFixed(3)}, ${pPairClause}, r = ${res.nonparametric.r.toFixed(3)}）。`;
+        const enPair = dec.finalChoice === 'parametric'
+          ? `A paired-samples t-test (n = ${res.n} pairs) showed ${pPair < 0.05 ? 'a statistically significant change' : 'no statistically significant change'} from ${c1} (${res.g1.mean.toFixed(2)} ± ${res.g1.sd.toFixed(2)}) to ${c2} (${res.g2.mean.toFixed(2)} ± ${res.g2.sd.toFixed(2)}; mean difference = ${res.parametric.meanDiff.toFixed(2)}, 95% CI ${res.parametric.ciLow.toFixed(2)} to ${res.parametric.ciHigh.toFixed(2)}, t(${res.parametric.df}) = ${res.parametric.t.toFixed(3)}, ${pPairClause}, Cohen's dz = ${res.parametric.dz.toFixed(2)}).`
+          : `A Wilcoxon signed-rank test (n = ${res.n} pairs) indicated ${pPair < 0.05 ? 'a statistically significant change' : 'no statistically significant change'} from ${c1} (median ${res.g1.median.toFixed(2)}, IQR ${res.g1.q1.toFixed(2)}–${res.g1.q3.toFixed(2)}) to ${c2} (median ${res.g2.median.toFixed(2)}, IQR ${res.g2.q1.toFixed(2)}–${res.g2.q3.toFixed(2)}; W = ${res.nonparametric.W.toFixed(1)}, z = ${res.nonparametric.z.toFixed(3)}, ${pPairClause}, r = ${res.nonparametric.r.toFixed(3)}).`;
+
         mountActiveChart({
           moduleTitle: `配對前後測分析：${c1} vs ${c2}`,
           subtitle: `${state.datasetName} (N = ${res.n} pairs)`,
           rationaleHtml: dec.html,
           tablesHtml: tbl,
-          interpretation: `配對比較 ${c1} 與 ${c2}（共 ${res.n} 對）：${statLine}。`,
+          interpretation: zhPair,
+          interpretationEn: enPair,
           chartSpec: {
             type: 'paired_slope',
             groups: [res.g1, res.g2],
@@ -929,12 +1476,24 @@ const App = (() => {
           ? `ANOVA F(${res.anova.df1}, ${res.anova.df2}) = ${res.anova.F.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.anova.p)} (η² = ${res.anova.eta2.toFixed(3)})`
           : `Kruskal-Wallis H = ${res.kruskal.H.toFixed(3)}, df = ${res.kruskal.df}, p = ${StatsEngine.fmtPPlain(res.kruskal.p)}`;
 
+        const pMulti = dec.finalChoice === 'parametric' ? (res.equalVar ? res.anova.p : res.welch.p) : res.kruskal.p;
+        const pMTxt = StatsEngine.fmtPPlain(pMulti);
+        const pMClause = pMTxt.startsWith('<') ? `p ${pMTxt}` : `p = ${pMTxt}`;
+        const sigPairs = dec.finalChoice === 'parametric'
+          ? res.posthocParam.filter(ph => ph.pTukey < 0.05).map(ph => `${ph.pair} (Tukey p = ${StatsEngine.fmtPPlain(ph.pTukey)})`)
+          : res.posthocDunn.filter(ph => ph.pAdj < 0.05).map(ph => `${ph.pair} (Dunn adj. p = ${StatsEngine.fmtPPlain(ph.pAdj)})`);
+        const zhMulti = `跨 ${res.groups.length} 組 ${gCol}（總 N = ${res.anova.N}）比較 ${yCol}：${dec.finalChoice === 'parametric' ? (res.equalVar ? `單因子 ANOVA 顯示組間${pMulti < 0.05 ? '具統計顯著差異' : '無統計顯著差異'}（F(${res.anova.df1}, ${res.anova.df2}) = ${res.anova.F.toFixed(3)}, ${pMClause}, η² = ${res.anova.eta2.toFixed(3)}）` : `Welch ANOVA 顯示組間${pMulti < 0.05 ? '具統計顯著差異' : '無統計顯著差異'}（F(${res.welch.df1}, ${res.welch.df2.toFixed(1)}) = ${res.welch.F.toFixed(3)}, ${pMClause}）`) : `Kruskal-Wallis H 檢定顯示組間${pMulti < 0.05 ? '具統計顯著差異' : '無統計顯著差異'}（H(${res.kruskal.df}) = ${res.kruskal.H.toFixed(3)}, ${pMClause}）`}。${sigPairs.length ? `事後兩兩比較達顯著之組別為：${sigPairs.join('；')}。` : '事後兩兩比較均未達顯著水準。'}`;
+        const enMulti = dec.finalChoice === 'parametric'
+          ? `${res.equalVar ? 'A one-way ANOVA' : "A Welch's one-way ANOVA"} across ${res.groups.length} ${gCol} groups (N = ${res.anova.N}) revealed ${pMulti < 0.05 ? 'a statistically significant difference' : 'no statistically significant difference'} in ${yCol} (${res.equalVar ? `F(${res.anova.df1}, ${res.anova.df2}) = ${res.anova.F.toFixed(3)}, ${pMClause}, η² = ${res.anova.eta2.toFixed(3)}` : `F(${res.welch.df1}, ${res.welch.df2.toFixed(1)}) = ${res.welch.F.toFixed(3)}, ${pMClause}`}).${sigPairs.length ? ` Post-hoc comparisons identified significant differences for: ${sigPairs.join('; ')}.` : ''}`
+          : `A Kruskal-Wallis H test across ${res.groups.length} ${gCol} groups (N = ${res.anova.N}) demonstrated ${pMulti < 0.05 ? 'a statistically significant difference' : 'no statistically significant difference'} in ${yCol} (H(${res.kruskal.df}) = ${res.kruskal.H.toFixed(3)}, ${pMClause}).${sigPairs.length ? ` Dunn's post-hoc test with Bonferroni correction showed significant pairwise differences for: ${sigPairs.join('; ')}.` : ''}`;
+
         mountActiveChart({
           moduleTitle: `多組比較與事後檢定：${yCol} by ${gCol}`,
           subtitle: `${res.groups.length} 組獨立比較 (總 N = ${res.anova.N})`,
           rationaleHtml: dec.html,
           tablesHtml: tbl,
-          interpretation: `比較 ${gCol} 各組間之 ${yCol}：${statLine}。`,
+          interpretation: zhMulti,
+          interpretationEn: enMulti,
           chartSpec: {
             type: cType,
             groups: res.groups,
@@ -995,12 +1554,20 @@ const App = (() => {
           ? `RM-ANOVA F(${res.rmAnova.df1}, ${res.rmAnova.df2}) = ${res.rmAnova.F.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.rmAnova.p)}`
           : `Friedman χ² = ${res.friedman.Q.toFixed(3)}, df = ${res.friedman.df}, p = ${StatsEngine.fmtPPlain(res.friedman.p)}`;
 
+        const pRm = dec.finalChoice === 'parametric' ? res.rmAnova.p : res.friedman.p;
+        const pRmTxt = StatsEngine.fmtPPlain(pRm);
+        const pRmClause = pRmTxt.startsWith('<') ? `p ${pRmTxt}` : `p = ${pRmTxt}`;
+        const enRm = dec.finalChoice === 'parametric'
+          ? `A repeated-measures ANOVA across ${cols.length} timepoints (${cols.join(', ')}; N = ${res.n}) revealed ${pRm < 0.05 ? 'a statistically significant time effect' : 'no statistically significant time effect'} (F(${res.rmAnova.df1}, ${res.rmAnova.df2}) = ${res.rmAnova.F.toFixed(3)}, ${pRmClause}, partial η² = ${res.rmAnova.partialEta2.toFixed(3)}).`
+          : `A Friedman test across ${cols.length} repeated measurements (${cols.join(', ')}; N = ${res.n}) demonstrated ${pRm < 0.05 ? 'a statistically significant difference across timepoints' : 'no statistically significant difference across timepoints'} (χ²(${res.friedman.df}) = ${res.friedman.Q.toFixed(3)}, ${pRmClause}).`;
+
         mountActiveChart({
           moduleTitle: `重複測量縱貫分析：${cols.join(' → ')}`,
           subtitle: `${state.datasetName} (N = ${res.n})`,
           rationaleHtml: dec.html,
           tablesHtml: tbl,
-          interpretation: `跨 ${cols.length} 個重複測量時間點追蹤分析：${statLine}。`,
+          interpretation: `跨 ${cols.length} 個重複測量時間點（${cols.join(' → ')}，完整受試者 N = ${res.n}）追蹤分析顯示${pRm < 0.05 ? '隨時間具統計顯著變化' : '隨時間未達統計顯著變化'}（${statLine}）。`,
+          interpretationEn: enRm,
           chartSpec: {
             type: 'paired_slope',
             groups: res.groups,
@@ -1057,12 +1624,22 @@ const App = (() => {
           ? `Pearson r = ${res.pearson.r.toFixed(3)} (95% CI: ${res.pearson.ciLow.toFixed(2)} to ${res.pearson.ciHigh.toFixed(2)}), p = ${StatsEngine.fmtPPlain(res.pearson.p)}`
           : `Spearman ρ = ${res.spearman.rho.toFixed(3)} (95% CI: ${res.spearman.ciLow.toFixed(2)} to ${res.spearman.ciHigh.toFixed(2)}), p = ${StatsEngine.fmtPPlain(res.spearman.p)}`;
 
+        const pCorr = dec.finalChoice === 'parametric' ? res.pearson.p : res.spearman.p;
+        const coefVal = dec.finalChoice === 'parametric' ? res.pearson.r : res.spearman.rho;
+        const dirEn = coefVal >= 0 ? 'positive' : 'negative';
+        const pCTxt = StatsEngine.fmtPPlain(pCorr);
+        const pCClause = pCTxt.startsWith('<') ? `p ${pCTxt}` : `p = ${pCTxt}`;
+        const enCorr = dec.finalChoice === 'parametric'
+          ? `Pearson correlation analysis (N = ${res.n}) showed ${pCorr < 0.05 ? `a statistically significant ${dirEn} correlation` : 'no statistically significant correlation'} between ${xCol} and ${yCol} (r = ${res.pearson.r.toFixed(3)}, 95% CI ${res.pearson.ciLow.toFixed(3)} to ${res.pearson.ciHigh.toFixed(3)}, ${pCClause}, R² = ${res.pearson.r2.toFixed(3)}).`
+          : `Spearman rank correlation analysis (N = ${res.n}) showed ${pCorr < 0.05 ? `a statistically significant ${dirEn} monotonic correlation` : 'no statistically significant monotonic correlation'} between ${xCol} and ${yCol} (ρ = ${res.spearman.rho.toFixed(3)}, 95% CI ${res.spearman.ciLow.toFixed(3)} to ${res.spearman.ciHigh.toFixed(3)}, ${pCClause}).`;
+
         mountActiveChart({
           moduleTitle: `雙變數關聯分析：${xCol} vs ${yCol}`,
           subtitle: `${state.datasetName} (N = ${res.n})`,
           rationaleHtml: dec.html,
           tablesHtml: tbl,
-          interpretation: `評估 ${xCol} 與 ${yCol} 之關聯性：${statLine}。`,
+          interpretation: `評估 ${xCol} 與 ${yCol} 之關聯性（N = ${res.n}）：${statLine}，${pCorr < 0.05 ? `呈現統計顯著${coefVal >= 0 ? '正' : '負'}相關` : '未達統計顯著相關'}。`,
+          interpretationEn: enCorr,
           chartSpec: {
             type: 'scatter_reg',
             pairs: res.pairs,
@@ -1131,12 +1708,22 @@ const App = (() => {
               ? `McNemar χ² = ${res.mcnemar.chi2.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.mcnemar.p)}`
               : `Pearson χ²(${res.chiSquare.df}) = ${res.chiSquare.chi2.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.chiSquare.p)}`);
 
+        const pCat = (dec.finalChoice === 'nonparametric' && res.fisherP !== null && !isPaired)
+          ? res.fisherP
+          : (isPaired && res.mcnemar ? res.mcnemar.p : res.chiSquare.p);
+        const enCat = (dec.finalChoice === 'nonparametric' && res.fisherP !== null && !isPaired)
+          ? `Fisher's exact test (N = ${res.N}) revealed ${pCat < 0.05 ? 'a statistically significant association' : 'no statistically significant association'} between ${c1} and ${c2} (p = ${StatsEngine.fmtPPlain(res.fisherP)}, Cramér's V = ${res.chiSquare.cramersV.toFixed(3)}).`
+          : (isPaired && res.mcnemar
+              ? `McNemar's test (N = ${res.N}) revealed ${pCat < 0.05 ? 'a statistically significant change' : 'no statistically significant change'} between paired ${c1} and ${c2} (χ²(1) = ${res.mcnemar.chi2.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.mcnemar.p)}).`
+              : `Pearson's chi-square test (N = ${res.N}) showed ${pCat < 0.05 ? 'a statistically significant association' : 'no statistically significant association'} between ${c1} and ${c2} (χ²(${res.chiSquare.df}) = ${res.chiSquare.chi2.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.chiSquare.p)}, Cramér's V = ${res.chiSquare.cramersV.toFixed(3)}).`);
+
         mountActiveChart({
           moduleTitle: `類別關聯檢定：${c1} × ${c2}`,
           subtitle: `${state.datasetName} (N = ${res.N})`,
           rationaleHtml: dec.html,
           tablesHtml: tbl,
-          interpretation: `${c1} 與 ${c2} 列聯表檢定結果：${statLine}（Cramér's V = ${res.chiSquare.cramersV.toFixed(3)}）。`,
+          interpretation: `${c1} 與 ${c2} 列聯表檢定結果（N = ${res.N}）：${statLine}（Cramér's V = ${res.chiSquare.cramersV.toFixed(3)}），兩變數間${pCat < 0.05 ? '具統計顯著關聯' : '未達統計顯著關聯'}。`,
+          interpretationEn: enCat,
           chartSpec: {
             type: 'contingency_bar',
             rows: res.rows, cols: res.cols, matrix: res.matrix, rowSums: res.rowSums,
@@ -1161,9 +1748,11 @@ const App = (() => {
 
   function renderMedAControls() {
     const sub = state.medASub;
-    const numCols = getColsByFilter(c => c.isNumeric);
+    const strictNum = getColsByFilter(c => c.type === 'numeric');
+    const numCols = strictNum.length ? strictNum : getColsByFilter(c => c.isNumeric);
     const allCols = state.columns.map(c => c.name);
-    const catCols = getColsByFilter(c => c.uniqueCount >= 2 && c.uniqueCount <= 8);
+    const nonNumCat = getColsByFilter(c => c.type !== 'numeric' && c.uniqueCount >= 2 && c.uniqueCount <= 12);
+    const catCols = nonNumCat.length ? nonNumCat : getColsByFilter(c => c.uniqueCount >= 2 && c.uniqueCount <= 8);
 
     if (sub === 'km') {
       document.getElementById('medAControls').innerHTML = `
@@ -1361,12 +1950,18 @@ const App = (() => {
           ? [`Log-Rank (Mantel-Cox): χ² = ${res.logRank.chi2.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.logRank.p)}`]
           : [`Total N = ${res.nTotal}`];
 
+        const kmMedZh = res.curves.map(c => `${c.group}（n=${c.n}，中位存活 ${c.median !== null ? c.median.toFixed(2) : '未達 NR'}）`).join('、');
+        const kmMedEn = res.curves.map(c => `${c.group} (n = ${c.n}, median ${c.median !== null ? c.median.toFixed(2) : 'not reached'})`).join('; ');
+        const kmZh = `Kaplan-Meier 存活分析（總有效樣本 N = ${res.nTotal}）：${kmMedZh}。${res.logRank ? `Log-Rank 檢定結果為 χ²(${res.logRank.df}) = ${res.logRank.chi2.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.logRank.p)}（${res.logRank.p < 0.05 ? '各組存活曲線具統計顯著差異' : '各組存活曲線未達統計顯著差異'}）。` : ''}`;
+        const kmEn = `Kaplan-Meier survival analysis (N = ${res.nTotal}) yielded the following estimates: ${kmMedEn}.${res.logRank ? ` The log-rank test showed ${res.logRank.p < 0.05 ? 'a statistically significant difference' : 'no statistically significant difference'} in survival across groups (χ²(${res.logRank.df}) = ${res.logRank.chi2.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.logRank.p)}).` : ''}`;
+
         mountActiveChart({
           moduleTitle: `Kaplan-Meier 存活分析：${tCol} by ${gCol === '__ALL__' ? '全世代' : gCol}`,
           subtitle: `${state.datasetName} (N = ${res.nTotal})`,
           rationaleHtml: lrBanner,
           tablesHtml: tbl,
-          interpretation: `Kaplan-Meier 估計與 Log-Rank 檢定完成（有效樣本 N = ${res.nTotal}）。`,
+          interpretation: kmZh,
+          interpretationEn: kmEn,
           chartSpec: {
             type: 'km_survival',
             curves: res.curves,
@@ -1441,12 +2036,17 @@ const App = (() => {
             return { label: r.label, est: src.hr, ciLow: src.ciLow, ciHigh: src.ciHigh, p: src.p };
           });
 
+        const sigCox = res.tableRows.filter(r => r.multi && r.multi.p < 0.05);
+        const coxZh = `多變項 Cox 比例風險迴歸（完整個案 N = ${res.multiN}，事件數 = ${res.multiEvents}）分析顯示：${sigCox.length ? sigCox.map(r => `${r.label} 為獨立顯著因子（Adjusted HR = ${r.multi.hr.toFixed(3)}, 95% CI: ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)}）`).join('；') : '所納入之共變項均未達獨立統計顯著水準'}。`;
+        const coxEn = `In multivariable Cox proportional hazards regression (N = ${res.multiN}, ${res.multiEvents} events), ${sigCox.length ? sigCox.map(r => `${r.label} was independently associated with survival (adjusted HR = ${r.multi.hr.toFixed(3)}, 95% CI ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)})`).join('; ') : 'none of the included covariates reached independent statistical significance'}.`;
+
         mountActiveChart({
           moduleTitle: `Cox 比例風險迴歸並排表與森林圖 (${tCol})`,
           subtitle: `多變項完整樣本 N = ${res.multiN} (事件數 = ${res.multiEvents})`,
           rationaleHtml: `<div class="advisor-box"><div class="advisor-title">多變項 Cox 模型篩選準則</div><p class="advisor-text">${esc(state.coxCriteriaText)}</p></div>`,
           tablesHtml: tbl,
-          interpretation: `已完成單變項與多變項 Cox 比例風險迴歸並排分析（多變項 N = ${res.multiN}）。`,
+          interpretation: coxZh,
+          interpretationEn: coxEn,
           chartSpec: {
             type: 'forest_hr',
             nullVal: 1.0,
@@ -1515,12 +2115,18 @@ const App = (() => {
           </div>`;
         area.innerHTML = tbl;
 
+        const sigReg = res.regRows.filter(r => r.multi && r.multi.p < 0.05);
+        const regEn = res.multiInfo
+          ? `Multivariable linear regression for ${yCol} (N = ${res.multiInfo.n}) explained ${(res.multiInfo.r2 * 100).toFixed(1)}% of variance (R² = ${res.multiInfo.r2.toFixed(3)}, adjusted R² = ${res.multiInfo.adjR2.toFixed(3)}, F = ${res.multiInfo.F.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.multiInfo.p)}).${sigReg.length ? ` Significant independent predictors included: ${sigReg.map(r => `${r.col} (adjusted β = ${r.multi.beta.toFixed(3)}, 95% CI ${r.multi.ciLow.toFixed(2)}–${r.multi.ciHigh.toFixed(2)}, p = ${StatsEngine.fmtPPlain(r.multi.p)})`).join('; ')}.` : ''}`
+          : `${res.method === 'pearson' ? 'Pearson' : 'Spearman'} correlation matrix for ${yCol} was computed.`;
+
         mountActiveChart({
           moduleTitle: `相關矩陣熱圖與多變項迴歸並排表 (Y = ${yCol})`,
           subtitle: `${res.method === 'pearson' ? 'Pearson' : 'Spearman'} Correlation Matrix`,
           rationaleHtml: `<p>${mSummary}</p>`,
           tablesHtml: tbl,
           interpretation: `${mSummary} 篩選標準：${state.regCriteriaText}`,
+          interpretationEn: regEn,
           chartSpec: {
             type: 'corr_heatmap',
             labels: res.labels.slice(0, 8),
@@ -1549,9 +2155,11 @@ const App = (() => {
 
   function renderMedBControls() {
     const sub = state.medBSub;
-    const numCols = getColsByFilter(c => c.isNumeric && c.uniqueCount > 2);
-    const binCols = getColsByFilter(c => c.uniqueCount === 2);
-    const catCols = getColsByFilter(c => c.uniqueCount >= 2 && c.uniqueCount <= 6);
+    const strictNum = getColsByFilter(c => c.type === 'numeric');
+    const numCols = strictNum.length ? strictNum : getColsByFilter(c => c.isNumeric && c.uniqueCount > 2);
+    const binCols = getColsByFilter(c => (c.type === 'binary' && c.uniqueCount === 2) || (c.type !== 'numeric' && c.uniqueCount === 2));
+    const nonNumCat = getColsByFilter(c => c.type !== 'numeric' && c.uniqueCount >= 2 && c.uniqueCount <= 12);
+    const catCols = nonNumCat.length ? nonNumCat : getColsByFilter(c => c.uniqueCount >= 2 && c.uniqueCount <= 6);
 
     if (sub === 'risk2x2') {
       document.getElementById('medBControls').innerHTML = `
@@ -1706,7 +2314,8 @@ const App = (() => {
           subtitle: `${expLabels[0]} vs ${expLabels[1]} (N = ${res.N})`,
           rationaleHtml: '',
           tablesHtml: tbl,
-          interpretation: `暴露組發生率 ${(res.r1 * 100).toFixed(1)}% 對比非暴露組 ${(res.r0 * 100).toFixed(1)}%：RR = ${res.rr.val.toFixed(3)} (95% CI: ${res.rr.ciLow.toFixed(2)}–${res.rr.ciHigh.toFixed(2)}), OR = ${res.or.val.toFixed(3)} (95% CI: ${res.or.ciLow.toFixed(2)}–${res.or.ciHigh.toFixed(2)}), Fisher p = ${StatsEngine.fmtPPlain(res.pFisher)}。`,
+          interpretation: `暴露組（${expLabels[0]}）事件發生率 ${(res.r1 * 100).toFixed(1)}% 對比非暴露組（${expLabels[1]}）${(res.r0 * 100).toFixed(1)}%：RR = ${res.rr.val.toFixed(3)}（95% CI: ${res.rr.ciLow.toFixed(2)}–${res.rr.ciHigh.toFixed(2)}），OR = ${res.or.val.toFixed(3)}（95% CI: ${res.or.ciLow.toFixed(2)}–${res.or.ciHigh.toFixed(2)}），風險差 RD = ${(res.rd.val * 100).toFixed(2)}%，${res.nnt.type} = ${Number.isFinite(res.nnt.val) ? res.nnt.val.toFixed(1) : '∞'}，Fisher 精確檢定 p = ${StatsEngine.fmtPPlain(res.pFisher)}。`,
+          interpretationEn: `Event incidence was ${(res.r1 * 100).toFixed(1)}% in ${expLabels[0]} versus ${(res.r0 * 100).toFixed(1)}% in ${expLabels[1]} (N = ${res.N}), corresponding to a relative risk (RR) of ${res.rr.val.toFixed(3)} (95% CI ${res.rr.ciLow.toFixed(2)}–${res.rr.ciHigh.toFixed(2)}), odds ratio (OR) of ${res.or.val.toFixed(3)} (95% CI ${res.or.ciLow.toFixed(2)}–${res.or.ciHigh.toFixed(2)}), risk difference of ${(res.rd.val * 100).toFixed(2)}%, and ${res.nnt.type} of ${Number.isFinite(res.nnt.val) ? res.nnt.val.toFixed(1) : '∞'} (Fisher's exact p = ${StatsEngine.fmtPPlain(res.pFisher)}).`,
           chartSpec: {
             type: 'forest_hr',
             nullVal: 1.0,
@@ -1753,6 +2362,7 @@ const App = (() => {
           rationaleHtml: '',
           tablesHtml: tbl,
           interpretation: `${sCol} 診斷 ${oCol} 之 AUC = ${res.auc.toFixed(3)} (95% CI: ${res.aucLow.toFixed(3)}–${res.aucHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.pAuc)})；於切點 ${m.cutoff.toFixed(2)} 時敏感度為 ${(m.sens * 100).toFixed(1)}%、特異度為 ${(m.spec * 100).toFixed(1)}%、PPV 為 ${(m.ppv * 100).toFixed(1)}%、NPV 為 ${(m.npv * 100).toFixed(1)}%。`,
+          interpretationEn: `ROC curve analysis of ${sCol} for predicting ${oCol} (N = ${res.nTotal}; ${res.nPos} positive, ${res.nNeg} negative) yielded an AUC of ${res.auc.toFixed(3)} (95% CI ${res.aucLow.toFixed(3)}–${res.aucHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.pAuc)}). At the optimal threshold of ${m.cutoff.toFixed(2)} (Youden's J = ${m.youden.toFixed(3)}), sensitivity was ${(m.sens * 100).toFixed(1)}%, specificity ${(m.spec * 100).toFixed(1)}%, PPV ${(m.ppv * 100).toFixed(1)}%, and NPV ${(m.npv * 100).toFixed(1)}%.`,
           chartSpec: {
             type: 'roc_curve',
             rocPoints: res.rocPoints,
@@ -1798,6 +2408,7 @@ const App = (() => {
           rationaleHtml: '',
           tablesHtml: tbl,
           interpretation: `於雙尾顯著水準 α = ${alpha}、目標檢定力 ${(power * 100).toFixed(0)}% 下，每組需收案 n₁ = ${res.nPerGroup} 人（總樣本數 N = ${res.totalN} 人；若預留 10% 失訪率則建議收案 ${Math.ceil(res.totalN / 0.9)} 人）。`,
+          interpretationEn: `At a two-sided significance level of α = ${alpha} and target power of ${(power * 100).toFixed(0)}%, the required sample size was n₁ = ${res.nPerGroup} per group (total N = ${res.totalN}, achieving ${(res.achievedPower * 100).toFixed(1)}% power; accounting for an anticipated 10% dropout rate, enrolling ${Math.ceil(res.totalN / 0.9)} participants is recommended).`,
           chartSpec: {
             type: 'power_curve',
             curvePts: res.curvePts,
@@ -1846,9 +2457,192 @@ const App = (() => {
     document.getElementById('stYStep').value = '';
 
     renderColorSwatchInputs();
+    injectQuickCopyCard(analysisObj);
     document.getElementById('chartStudioMount').style.display = 'block';
     document.getElementById('pythonSeabornBadge').style.display = 'none';
     drawActiveChart();
+  }
+
+  /* -------------------- ONE-CLICK COPY: WORD THREE-LINE TABLES & ZH/EN RESULTS -------------------- */
+  function getActiveResultAreaId() {
+    if (state.activeTab === 'map') return 'mapResultArea';
+    if (state.activeTab === 'medA') return 'medAResultArea';
+    if (state.activeTab === 'medB') return 'medBResultArea';
+    return null;
+  }
+
+  function injectQuickCopyCard(analysisObj) {
+    const areaId = getActiveResultAreaId();
+    if (!areaId) return;
+    const area = document.getElementById(areaId);
+    if (!area) return;
+
+    const old = area.querySelector('.quick-copy-card');
+    if (old) old.remove();
+
+    const zhTxt = analysisObj.interpretation || '';
+    const enTxt = analysisObj.interpretationEn || zhTxt;
+    const previewTxt = state.copyLang === 'en' ? enTxt : zhTxt;
+
+    const card = document.createElement('div');
+    card.className = 'quick-copy-card no-print';
+    card.innerHTML = `
+      <div class="quick-copy-header">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span class="quick-copy-title">✦ 論文 Results 速寫與一鍵複製</span>
+          <div class="ingest-mode-tabs">
+            <button type="button" class="ingest-tab-btn ${state.copyLang === 'zh' ? 'active' : ''}" onclick="App.switchCopyLang('zh')">中文結果</button>
+            <button type="button" class="ingest-tab-btn ${state.copyLang === 'en' ? 'active' : ''}" onclick="App.switchCopyLang('en')">English APA</button>
+          </div>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn-lp btn-sm" onclick="App.copyActiveTables()">📋 複製表格 (貼 Word 不跑版)</button>
+          <button type="button" class="btn-lp btn-sm" onclick="App.copyResultText('zh')">📝 複製中文結果</button>
+          <button type="button" class="btn-lp btn-sm btn-lp-dark" onclick="App.copyResultText('en')">📝 Copy English Results</button>
+        </div>
+      </div>
+      <div id="quickCopyPreviewText" class="quick-copy-preview">${esc(previewTxt)}</div>
+    `;
+    area.appendChild(card);
+  }
+
+  function switchCopyLang(lang) {
+    state.copyLang = lang;
+    if (state.activeAnalysis) injectQuickCopyCard(state.activeAnalysis);
+  }
+
+  function buildWordCleanTableBundle(containerEl) {
+    const tables = [...containerEl.querySelectorAll('table')];
+    if (!tables.length) return null;
+
+    const htmlBlocks = [];
+    const plainBlocks = [];
+
+    tables.forEach(tbl => {
+      const clone = tbl.cloneNode(true);
+      // Convert any interactive select/button controls inside cells into clean plain text (e.g. Tab 01 profiler)
+      clone.querySelectorAll('select').forEach(sel => {
+        const txt = sel.options[sel.selectedIndex]?.text || sel.value || '';
+        const span = document.createElement('span');
+        span.textContent = txt;
+        sel.replaceWith(span);
+      });
+      clone.querySelectorAll('button, .type-manual-tag').forEach(el => el.remove());
+
+      const rows = [...clone.querySelectorAll('tr')];
+      const plainLines = [];
+      let htmlRows = '';
+
+      rows.forEach((tr, rIdx) => {
+        const isHead = tr.closest('thead') !== null || rIdx === 0;
+        const isLast = !isHead && rIdx === rows.length - 1;
+        const cells = [...tr.children];
+        const plainCells = [];
+        const cellHtml = cells.map(cell => {
+          const text = (cell.textContent || '').replace(/\s+/g, ' ').trim();
+          plainCells.push(text);
+          const align = cell.classList.contains('num-right') ? 'right' : 'left';
+          if (isHead) {
+            return `<th style="border-top:1.5pt solid #000000; border-bottom:0.75pt solid #000000; padding:6px 10px; text-align:${align}; font-weight:700; background-color:#F7F5F2; color:#000000;">${esc(text)}</th>`;
+          }
+          const bottomBorder = isLast ? '1.5pt solid #000000' : '0.5pt solid #E0DDD8';
+          return `<td style="border-bottom:${bottomBorder}; padding:5px 10px; text-align:${align}; color:#111111;">${esc(text)}</td>`;
+        }).join('');
+        plainLines.push(plainCells.join('\t'));
+        htmlRows += `<tr>${cellHtml}</tr>`;
+      });
+
+      htmlBlocks.push(`<table style="border-collapse:collapse; width:100%; font-family:'Times New Roman','Microsoft JhengHei',serif; font-size:10.5pt; margin-bottom:12pt;">${htmlRows}</table>`);
+      plainBlocks.push(plainLines.join('\n'));
+    });
+
+    return {
+      html: `<html><head><meta charset="utf-8"></head><body>${htmlBlocks.join('<p></p>')}</body></html>`,
+      plain: plainBlocks.join('\n\n')
+    };
+  }
+
+  async function writeRichClipboard(html, plain) {
+    try {
+      if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+        const item = new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain], { type: 'text/plain' })
+        });
+        await navigator.clipboard.write([item]);
+        return true;
+      }
+    } catch (_) {
+      // Fallback below
+    }
+    // DOM selection fallback (works on file:// and older browsers)
+    const holder = document.createElement('div');
+    holder.style.position = 'fixed';
+    holder.style.left = '-9999px';
+    holder.innerHTML = html;
+    document.body.appendChild(holder);
+    const range = document.createRange();
+    range.selectNodeContents(holder);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    sel.removeAllRanges();
+    holder.remove();
+    return ok;
+  }
+
+  async function writePlainClipboard(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {
+      // Fallback below
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+
+  async function copyTableFromContainer(containerId, label = '統計表格') {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    const bundle = buildWordCleanTableBundle(el);
+    if (!bundle) {
+      toast('目前區塊尚無可複製之統計表格');
+      return;
+    }
+    const ok = await writeRichClipboard(bundle.html, bundle.plain);
+    toast(ok ? `✓ 已複製「${label}」學術三線表，可直接貼上至 Word / Google Docs` : '複製失敗，請確認瀏覽器剪貼簿權限');
+  }
+
+  async function copyActiveTables() {
+    const areaId = getActiveResultAreaId();
+    if (!areaId) return;
+    await copyTableFromContainer(areaId, state.activeAnalysis?.moduleTitle || '分析統計表');
+  }
+
+  async function copyResultText(lang) {
+    if (!state.activeAnalysis) return;
+    const txt = lang === 'en'
+      ? (state.activeAnalysis.interpretationEn || state.activeAnalysis.interpretation || '')
+      : (state.activeAnalysis.interpretation || '');
+    if (!txt) {
+      toast('尚無可複製的結果文字');
+      return;
+    }
+    const ok = await writePlainClipboard(txt);
+    toast(ok ? (lang === 'en' ? '✓ Copied English APA Results paragraph!' : '✓ 已複製中文論文 Results 段落！') : '複製失敗，請手動選取下方文字複製');
   }
 
   function renderColorSwatchInputs() {
@@ -2213,10 +3007,24 @@ const App = (() => {
     switchTab,
     handleFileSelect,
     switchExcelSheet,
+    switchIngestMode,
+    fillPasteExample,
+    clearPasteInput,
+    ingestPastedData,
+    setColumnTypeOverride,
+    openValueLabelEditor,
+    closeValueLabelEditor,
+    applyValueLabels,
+    clearValueLabels,
+    resetColumnOverrides,
     loadSample,
     applyMissingStrategy,
     exportCurrentCSV,
     saveProfileToVault,
+    toggleTestWizard,
+    wizardPick,
+    wizardReset,
+    wizardApply,
     selectScenario,
     onBranchOverride,
     runMapAnalysis,
@@ -2232,6 +3040,10 @@ const App = (() => {
     toggleRiskMode,
     onPowerDesignChange,
     runMedBAnalysis,
+    switchCopyLang,
+    copyTableFromContainer,
+    copyActiveTables,
+    copyResultText,
     onPaletteChange,
     onCustomSwatch,
     updateChartStyle,

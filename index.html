@@ -99,17 +99,43 @@
 
       <div class="grid-2">
         <div class="lp-card">
-          <h3 class="lp-card-title">上傳原始研究檔案 (Excel / CSV)</h3>
-          <div id="dropZone" class="upload-zone" onclick="document.getElementById('fileInput').click()">
-            <div class="upload-icon">✦</div>
-            <div class="upload-headline">點擊選擇檔案，或將 Excel (.xlsx / .xls) / CSV 拖曳至此</div>
-            <div class="upload-hint">所有資料於本地端即時解析運算，支援多工作表切換與 UTF-8 / Big5 編碼</div>
-            <input type="file" id="fileInput" accept=".xlsx,.xls,.csv,.tsv" style="display:none" onchange="App.handleFileSelect(event)" />
+          <div class="lp-card-title">
+            <span>上傳或貼上原始研究資料</span>
+            <div class="ingest-mode-tabs">
+              <button id="ingestTabFile" class="ingest-tab-btn active" onclick="App.switchIngestMode('file')">檔案上傳</button>
+              <button id="ingestTabPaste" class="ingest-tab-btn" onclick="App.switchIngestMode('paste')">Excel / SPSS 貼上</button>
+            </div>
           </div>
 
-          <div id="sheetSelectorWrap" class="form-group" style="display:none; margin-top:14px;">
-            <label class="form-label">選擇 Excel 工作表 (Worksheet)</label>
-            <select id="sheetSelector" class="form-control" onchange="App.switchExcelSheet(this.value)"></select>
+          <div id="ingestFilePane">
+            <div id="dropZone" class="upload-zone" onclick="document.getElementById('fileInput').click()">
+              <div class="upload-icon">✦</div>
+              <div class="upload-headline">點擊選擇檔案，或將 Excel (.xlsx / .xls) / CSV 拖曳至此</div>
+              <div class="upload-hint">本地即時解析運算，支援多工作表切換、UTF-8 / Big5 自動防亂碼，或直接按 Ctrl+V 貼上表格</div>
+              <input type="file" id="fileInput" accept=".xlsx,.xls,.csv,.tsv" style="display:none" onchange="App.handleFileSelect(event)" />
+            </div>
+
+            <div id="sheetSelectorWrap" class="form-group" style="display:none; margin-top:14px;">
+              <label class="form-label">選擇 Excel 工作表 (Worksheet)</label>
+              <select id="sheetSelector" class="form-control" onchange="App.switchExcelSheet(this.value)"></select>
+            </div>
+          </div>
+
+          <div id="ingestPastePane" style="display:none;">
+            <div class="form-group" style="margin-bottom:10px;">
+              <label class="form-label">從 Excel、Google 試算表或 SPSS 複製儲存格後，直接於下方 Ctrl+V 貼上</label>
+              <textarea id="pasteDataInput" class="form-control paste-textarea" rows="6" placeholder="例如：&#10;Group&#9;Age&#9;SBP_Pre&#9;SBP_Post&#10;1&#9;62&#9;148&#9;132&#10;2&#9;58&#9;144&#9;140&#10;...（支援 Tab 分隔、逗號 CSV 或分號分隔）"></textarea>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+              <label class="checkbox-item" style="padding:0;">
+                <input type="checkbox" id="pasteHasHeader" checked /> 第一列為欄位名稱 (Header)
+              </label>
+              <div class="btn-group">
+                <button class="btn-lp btn-sm" onclick="App.fillPasteExample()">填入貼上範例</button>
+                <button class="btn-lp btn-sm" onclick="App.clearPasteInput()">清空</button>
+                <button class="btn-lp btn-sm btn-lp-primary" onclick="App.ingestPastedData()">✦ 解析並載入資料</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -138,9 +164,15 @@
 
       <div class="lp-card">
         <div class="lp-card-title">
-          <span>欄位自動辨識與描述統計總表 (Variable Profiler &amp; Normality Check)</span>
-          <button class="btn-lp btn-sm" onclick="App.saveProfileToVault()">將描述統計表存入報告典藏室</button>
+          <span>欄位型別微調、代碼標籤與描述統計總表 (Variable Profiler &amp; Normality Check)</span>
+          <div class="btn-group">
+            <button id="btnResetColMeta" class="btn-lp btn-sm" style="display:none;" onclick="App.resetColumnOverrides()">重設型別與標籤</button>
+            <button class="btn-lp btn-sm" onclick="App.copyTableFromContainer('columnProfileTable', '描述統計總表')">📋 複製表格 (Word)</button>
+            <button class="btn-lp btn-sm" onclick="App.saveProfileToVault()">將描述統計表存入報告典藏室</button>
+          </div>
         </div>
+        <div class="profiler-tip">提示：若數字編碼（如 1 / 2 / 3 代表癌症期別或血型）被判為連續數值，可直接點擊「欄位型別」下拉切換為類別，或按「代碼標籤」加上中文／英文組名。</div>
+        <div id="valueLabelEditorBox" class="label-editor-drawer" style="display:none;"></div>
         <div id="columnProfileTable" class="table-scroll"></div>
       </div>
 
@@ -161,6 +193,21 @@
           <h2 class="section-title">檢定選擇地圖：有母數 ↔ 無母數智慧診斷與比較</h2>
           <p class="section-desc">系統依常態性、Levene 變異數同質性、樣本數與細格期望值自動建議檢定方法，最終由研究者拍板決定並自動撰寫方法理由。</p>
         </div>
+      </div>
+
+      <!-- 3-Step Interactive Statistical Test Finder Wizard -->
+      <div class="wizard-card" id="testWizardCard">
+        <div class="wizard-header" onclick="App.toggleTestWizard()">
+          <div class="wizard-header-left">
+            <span class="wizard-spark">✦</span>
+            <div>
+              <div class="wizard-title">不知道該用哪個檢定？3 步驟問答引導精靈</div>
+              <div class="wizard-sub">回答研究目的、組數與配對關係，自動為你挑出正確的有母數／無母數檢定並一鍵跳轉</div>
+            </div>
+          </div>
+          <button type="button" id="wizardToggleBtn" class="btn-lp btn-sm">開啟引導精靈 ▾</button>
+        </div>
+        <div id="testWizardBody" class="wizard-body" style="display:none;"></div>
       </div>
 
       <div class="scenario-grid" id="scenarioGrid">
