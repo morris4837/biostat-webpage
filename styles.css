@@ -1637,6 +1637,207 @@ select.form-control {
   margin-top: 3px;
 }
 
+/* Uploaded Files List & Clear All Panel */
+.uploaded-files-panel {
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: var(--lp-surface-elevated);
+  border: 1px solid var(--lp-vicuna);
+  border-left: 3.5px solid var(--lp-kummel);
+  border-radius: var(--radius-sm);
+}
+
+.uploaded-files-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.uploaded-files-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--lp-ink);
+}
+
+.uploaded-files-title strong {
+  color: var(--lp-kummel);
+}
+
+.btn-danger-outline {
+  border-color: rgba(130, 47, 47, 0.55) !important;
+  color: var(--lp-burgundy) !important;
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+  background: rgba(130, 47, 47, 0.12) !important;
+  border-color: var(--lp-burgundy) !important;
+  color: var(--lp-burgundy) !important;
+}
+
+.btn-danger-outline:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.uploaded-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.uploaded-file-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  background: var(--lp-surface);
+  border: 1px solid var(--lp-border);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.uploaded-file-item:hover {
+  border-color: var(--lp-kummel);
+  background: var(--lp-surface-hover);
+}
+
+.uploaded-file-item.active {
+  border-color: var(--lp-kummel);
+  border-left: 3px solid var(--lp-kummel);
+  background: var(--lp-kummel-soft);
+}
+
+.uploaded-file-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.uploaded-file-name {
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: var(--lp-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uploaded-file-meta {
+  font-size: 0.72rem;
+  color: var(--lp-taupe);
+  margin-top: 2px;
+}
+
+.uploaded-file-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.uploaded-active-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--lp-kummel);
+  color: #F7F0E6;
+  letter-spacing: 0.04em;
+}
+
+.btn-file-remove {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 2px;
+  border: 1px solid var(--lp-border-strong);
+  background: var(--lp-surface-elevated);
+  color: var(--lp-taupe);
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.btn-file-remove:hover {
+  border-color: var(--lp-burgundy);
+  color: var(--lp-burgundy);
+  background: rgba(130, 47, 47, 0.12);
+}
+
+/* Missing-Value Processing Result Banner & Imputed Cell Highlight */
+.missing-result-banner {
+  margin-top: 10px;
+  padding: 10px 13px;
+  background: var(--lp-surface-elevated);
+  border: 1px solid var(--lp-border);
+  border-left: 3.5px solid var(--lp-sage);
+  border-radius: 2px;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: var(--lp-ink-secondary);
+}
+
+.missing-result-banner.is-warn {
+  border-left-color: var(--lp-burgundy);
+  background: rgba(130, 47, 47, 0.07);
+}
+
+.missing-result-title {
+  font-weight: 700;
+  color: var(--lp-ink);
+  margin-bottom: 3px;
+}
+
+.missing-detail-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.missing-detail-chip {
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  background: var(--lp-surface-muted);
+  border: 1px solid var(--lp-border);
+  border-radius: 2px;
+  color: var(--lp-ink);
+}
+
+.cell-imputed {
+  background: var(--lp-sage-soft) !important;
+  color: var(--lp-sage) !important;
+  font-weight: 600;
+}
+
+.cell-imputed-tag {
+  font-size: 0.65rem;
+  margin-left: 4px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: var(--lp-sage);
+  color: #F7F0E6;
+  font-weight: 600;
+}
+
+.empty-data-placeholder {
+  text-align: center;
+  padding: 28px 16px;
+  color: var(--lp-taupe);
+  font-size: 0.86rem;
+}
+
 /* Data Prep Workshop (Subgroup Filters, Cut-off Grouping & Outlier Badges) */
 .prep-grid {
   display: grid;

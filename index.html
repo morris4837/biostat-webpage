@@ -110,9 +110,21 @@
           <div id="ingestFilePane">
             <div id="dropZone" class="upload-zone" onclick="document.getElementById('fileInput').click()">
               <div class="upload-icon">✦</div>
-              <div class="upload-headline">點擊選擇檔案，或將 Excel (.xlsx / .xls) / CSV 拖曳至此</div>
-              <div class="upload-hint">本地即時解析運算，支援多工作表切換、UTF-8 / Big5 自動防亂碼，或直接按 Ctrl+V 貼上表格</div>
-              <input type="file" id="fileInput" accept=".xlsx,.xls,.csv,.tsv" style="display:none" onchange="App.handleFileSelect(event)" />
+              <div class="upload-headline">點擊選擇檔案（可多選），或將 Excel (.xlsx / .xls) / CSV 拖曳至此</div>
+              <div class="upload-hint">本地即時解析運算，支援一次上傳多個檔案、多工作表切換、UTF-8 / Big5 自動防亂碼，或按 Ctrl+V 貼上表格</div>
+              <input type="file" id="fileInput" accept=".xlsx,.xls,.csv,.tsv" multiple style="display:none" onchange="App.handleFileSelect(event)" />
+            </div>
+
+            <!-- Uploaded Files List & Clear All Control -->
+            <div id="uploadedFilesPanel" class="uploaded-files-panel" style="display:none;">
+              <div class="uploaded-files-header">
+                <span class="uploaded-files-title">已上傳檔案清單（<strong id="uploadedFilesCount">0</strong> 個）</span>
+                <div class="btn-group">
+                  <button type="button" class="btn-lp btn-sm" onclick="document.getElementById('fileInput').click()">＋ 新增檔案</button>
+                  <button type="button" id="btnClearAllUploads" class="btn-lp btn-sm btn-danger-outline" onclick="App.clearAllUploadedFiles()" disabled>清除全部</button>
+                </div>
+              </div>
+              <div id="uploadedFilesList" class="uploaded-files-list"></div>
             </div>
 
             <div id="sheetSelectorWrap" class="form-group" style="display:none; margin-top:14px;">
@@ -149,6 +161,7 @@
               <option value="impute_median">連續變數以「中位數」插補；類別變數以「眾數」插補</option>
               <option value="impute_mean">連續變數以「平均數」插補；類別變數以「眾數」插補</option>
             </select>
+            <div id="missingResultBanner" class="missing-result-banner" style="display:none;"></div>
           </div>
           <div class="form-group">
             <label class="form-label">內建臨床驗證資料集（一鍵體驗所有檢定）</label>
@@ -232,8 +245,14 @@
 
       <div class="lp-card">
         <div class="lp-card-title">
-          <span>原始資料預覽（前 15 筆）</span>
-          <span id="previewCaption" style="font-size:0.8rem; color:var(--lp-taupe); font-family:var(--font-sans);"></span>
+          <span>資料預覽（即時反映缺失值處理、標籤與篩選結果）</span>
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div class="ingest-mode-tabs">
+              <button type="button" id="previewTabFirst" class="ingest-tab-btn active" onclick="App.setPreviewMode('first')">前 15 筆</button>
+              <button type="button" id="previewTabAffected" class="ingest-tab-btn" onclick="App.setPreviewMode('affected')">含缺失 / 已插補列</button>
+            </div>
+            <span id="previewCaption" style="font-size:0.8rem; color:var(--lp-taupe); font-family:var(--font-sans);"></span>
+          </div>
         </div>
         <div id="rawPreviewTable" class="table-scroll"></div>
       </div>

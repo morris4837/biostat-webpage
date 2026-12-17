@@ -158,10 +158,14 @@ const App = (() => {
     activeTab: 'data',
     datasetName: '',
     rawWorkbook: null,
+    uploadedFiles: [],    // [{ id, name, size, ext, workbook, sheetNames, activeSheet, rows, rowCount, colCount, missingCells }]
+    activeUploadId: null,
     rawRows: [],
     rows: [],
     columns: [], // [{ name, type: 'numeric'|'binary'|'categorical', autoType, isOverridden, isNumeric, missing, uniqueCount, levels, desc }]
     missingStrategy: 'none',
+    missingReport: null,
+    previewMode: 'first', // 'first' | 'affected'
     colTypeOverrides: {}, // { [colName]: 'numeric' | 'binary' | 'categorical' }
     valueLabels: {},      // { [colName]: { [rawVal]: labelText } }
     editingLabelCol: null,
@@ -311,7 +315,80 @@ const App = (() => {
     }
   }
 
-  /* -------------------- File Ingestion (Excel & CSV) -------------------- */
+  /* -------------------- Missing Token & Raw Data Normalization Helpers -------------------- */
+  const MISSING_TOKENS = new Set([
+    '', 'NA', 'N/A', '#N/A', 'NAN', 'NULL', 'NONE', 'MISSING',
+    '.', '-', '—', '–', '#VALUE!', '#DIV/0!', '#REF!', '#NAME?', '#NUM!'
+  ]);
+
+  function isMissingToken(v) {
+    if (v === null || v === undefined) return true;
+    if (typeof v === 'number') return Number.isNaN(v);
+    const s = String(v).trim();
+    if (s === '') return true;
+    return MISSING_TOKENS.has(s.toUpperCase());
+  }
+
+  function parseNumericValue(v) {
+    if (isMissingToken(v)) return NaN;
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    const cleaned = String(v).trim().replace(/,/g, '');
+    if (cleaned === '') return NaN;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : NaN;
+  }
+
+  function formatFileSize(bytes) {
+    if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function normalizeRawRows(rawRows) {
+    if (!Array.isArray(rawRows) || !rawRows.length) return [];
+    // Gather union of all keys across rows in order of appearance
+    const keySet = new Set();
+    rawRows.forEach(r => {
+      if (r && typeof r === 'object') Object.keys(r).forEach(k => keySet.add(k));
+    });
+    let colNames = [...keySet];
+
+    // Drop phantom all-empty __EMPTY columns created by Excel formatting
+    colNames = colNames.filter(col => {
+      if (!/^__EMPTY/i.test(col)) return true;
+      return rawRows.some(r => !isMissingToken(r?.[col]));
+    });
+    if (!colNames.length) return [];
+
+    // Strip completely empty trailing/spacer rows (every cell missing) and clone cleanly
+    const cleaned = [];
+    for (const r of rawRows) {
+      if (!r || typeof r !== 'object') continue;
+      const hasAnyValue = colNames.some(c => !isMissingToken(r[c]));
+      if (!hasAnyValue) continue;
+      const obj = {};
+      colNames.forEach(c => {
+        const v = r[c];
+        obj[c] = isMissingToken(v) ? '' : (typeof v === 'string' ? v.trim() : v);
+      });
+      cleaned.push(obj);
+    }
+    return cleaned;
+  }
+
+  function countMissingInRows(rows) {
+    if (!rows.length) return 0;
+    const cols = Object.keys(rows[0]);
+    let count = 0;
+    for (const r of rows) {
+      for (const c of cols) {
+        if (isMissingToken(r[c])) count++;
+      }
+    }
+    return count;
+  }
+
+  /* -------------------- File Ingestion (Multi-File Excel & CSV) -------------------- */
   function setupDragAndDrop() {
     const dz = document.getElementById('dropZone');
     ['dragenter', 'dragover'].forEach(ev => {
@@ -321,67 +398,286 @@ const App = (() => {
       dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('dragover'); });
     });
     dz.addEventListener('drop', e => {
-      const file = e.dataTransfer?.files?.[0];
-      if (file) ingestFile(file);
+      const files = e.dataTransfer?.files;
+      if (files && files.length) ingestFiles(files);
     });
   }
 
   function handleFileSelect(event) {
-    const file = event.target.files?.[0];
-    if (file) ingestFile(file);
+    const files = Array.from(event.target.files || []);
+    // Reset input value after snapshotting FileList so re-uploading the same filename always triggers onchange
+    event.target.value = '';
+    if (files.length) {
+      return ingestFiles(files);
+    }
+    return Promise.resolve();
   }
 
-  async function ingestFile(file) {
-    const ext = file.name.split('.').pop().toLowerCase();
-    try {
-      if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
-        const buf = await file.arrayBuffer();
-        let text = new TextDecoder('utf-8').decode(buf);
-        // Auto-fallback to Big5 if UTF-8 produces replacement characters (common in Taiwan Excel/SPSS CSVs)
-        if (text.includes('\uFFFD')) {
-          try { text = new TextDecoder('big5').decode(buf); } catch (_) { /* keep utf-8 */ }
-        }
-        const parsed = parseDelimitedText(text, ext === 'tsv' ? '\t' : ',');
-        document.getElementById('sheetSelectorWrap').style.display = 'none';
-        setRawDataset(file.name, parsed);
-        toast(`已載入 ${file.name}（${parsed.length} 筆資料）`);
-      } else if (ext === 'xlsx' || ext === 'xls') {
-        if (typeof XLSX !== 'undefined') {
-          const buf = await file.arrayBuffer();
-          const wb = XLSX.read(buf, { type: 'array' });
-          state.rawWorkbook = { name: file.name, wb };
-          const sel = document.getElementById('sheetSelector');
-          sel.innerHTML = wb.SheetNames.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
-          document.getElementById('sheetSelectorWrap').style.display = wb.SheetNames.length > 1 ? 'block' : 'none';
-          const firstRows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
-          setRawDataset(`${file.name} [${wb.SheetNames[0]}]`, firstRows);
-          toast(`已載入 Excel：${file.name}（${firstRows.length} 筆資料）`);
-        } else if (state.backendOnline) {
-          // Offline fallback via Python openpyxl/xlrd
-          const fd = new FormData();
-          fd.append('file', file);
-          const resp = await fetch('/api/parse_excel', { method: 'POST', body: fd });
-          const j = await resp.json();
-          if (!resp.ok) throw new Error(j.error || 'Excel 解析失敗');
-          setRawDataset(file.name, j.rows);
-          toast(`已透過本地引擎載入 Excel：${file.name}`);
-        } else {
-          throw new Error('SheetJS 尚未載入，請確認網路連線或使用 python server.py 啟動。');
-        }
-      } else {
-        throw new Error('不支援的檔案格式，請上傳 .xlsx、.xls 或 .csv。');
+  async function parseSingleFile(file) {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
+      const buf = await file.arrayBuffer();
+      let text = new TextDecoder('utf-8').decode(buf);
+      if (text.includes('\uFFFD')) {
+        try { text = new TextDecoder('big5').decode(buf); } catch (_) { /* keep utf-8 */ }
       }
-    } catch (err) {
-      alert('檔案讀取錯誤：' + err.message);
+      const rawParsed = parseDelimitedText(text, ext === 'tsv' ? '\t' : ',');
+      const rows = normalizeRawRows(rawParsed);
+      if (!rows.length) throw new Error(`「${file.name}」無有效資料列。`);
+      return {
+        id: 'FILE-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        name: file.name,
+        size: file.size,
+        ext,
+        workbook: null,
+        sheetNames: [],
+        activeSheet: '',
+        rows,
+        rowCount: rows.length,
+        colCount: Object.keys(rows[0]).length,
+        missingCells: countMissingInRows(rows)
+      };
     }
+
+    if (ext === 'xlsx' || ext === 'xls') {
+      if (typeof XLSX !== 'undefined') {
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: 'array' });
+        const firstSheet = wb.SheetNames[0];
+        const rawParsed = XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { defval: '' });
+        const rows = normalizeRawRows(rawParsed);
+        if (!rows.length) throw new Error(`「${file.name}」工作表「${firstSheet}」無有效資料列。`);
+        return {
+          id: 'FILE-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          name: file.name,
+          size: file.size,
+          ext,
+          workbook: wb,
+          sheetNames: [...wb.SheetNames],
+          activeSheet: firstSheet,
+          rows,
+          rowCount: rows.length,
+          colCount: Object.keys(rows[0]).length,
+          missingCells: countMissingInRows(rows)
+        };
+      }
+      if (state.backendOnline) {
+        const fd = new FormData();
+        fd.append('file', file);
+        const resp = await fetch('/api/parse_excel', { method: 'POST', body: fd });
+        const j = await resp.json();
+        if (!resp.ok) throw new Error(j.error || 'Excel 解析失敗');
+        const rows = normalizeRawRows(j.rows || []);
+        if (!rows.length) throw new Error(`「${file.name}」無有效資料列。`);
+        return {
+          id: 'FILE-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          name: file.name,
+          size: file.size,
+          ext,
+          workbook: null,
+          sheetNames: [],
+          activeSheet: '',
+          rows,
+          rowCount: rows.length,
+          colCount: Object.keys(rows[0]).length,
+          missingCells: countMissingInRows(rows)
+        };
+      }
+      throw new Error('SheetJS 尚未載入，請確認網路連線或使用 python server.py 啟動。');
+    }
+
+    throw new Error(`不支援的檔案格式「${file.name}」，請上傳 .xlsx、.xls 或 .csv。`);
+  }
+
+  async function ingestFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    const loaded = [];
+    const errors = [];
+    for (const file of files) {
+      try {
+        const entry = await parseSingleFile(file);
+        // Replace existing entry if same filename was uploaded again, otherwise append
+        const dupIdx = state.uploadedFiles.findIndex(f => f.name === entry.name);
+        if (dupIdx >= 0) {
+          state.uploadedFiles[dupIdx] = entry;
+        } else {
+          state.uploadedFiles.push(entry);
+        }
+        loaded.push(entry);
+      } catch (err) {
+        errors.push(err.message);
+      }
+    }
+
+    if (loaded.length) {
+      const latest = loaded[loaded.length - 1];
+      activateUploadedFile(latest.id, true);
+      if (loaded.length === 1) {
+        toast(`✓ 已上傳並載入 ${latest.name}（${latest.rowCount} 筆 × ${latest.colCount} 欄）`);
+      } else {
+        toast(`✓ 已一次上傳 ${loaded.length} 個檔案，目前顯示：${latest.name}`);
+      }
+    } else {
+      renderUploadedFilesList();
+    }
+
+    if (errors.length) {
+      alert('部分檔案讀取失敗：\n' + errors.join('\n'));
+    }
+  }
+
+  function renderUploadedFilesList() {
+    const panel = document.getElementById('uploadedFilesPanel');
+    const listEl = document.getElementById('uploadedFilesList');
+    const countEl = document.getElementById('uploadedFilesCount');
+    const clearBtn = document.getElementById('btnClearAllUploads');
+    if (!panel || !listEl) return;
+
+    const count = state.uploadedFiles.length;
+    if (countEl) countEl.textContent = count;
+    if (clearBtn) clearBtn.disabled = count === 0;
+
+    if (count === 0) {
+      panel.style.display = 'none';
+      listEl.innerHTML = '';
+      return;
+    }
+
+    panel.style.display = 'block';
+    listEl.innerHTML = state.uploadedFiles.map(f => {
+      const isActive = f.id === state.activeUploadId;
+      const sheetTag = f.sheetNames.length > 1 ? ` · 工作表：${f.activeSheet} (共 ${f.sheetNames.length} 頁)` : (f.activeSheet ? ` · ${f.activeSheet}` : '');
+      const missTag = f.missingCells > 0 ? ` · 含 ${f.missingCells} 格缺失` : ' · 無缺失';
+      return `
+        <div class="uploaded-file-item ${isActive ? 'active' : ''}" onclick="App.activateUploadedFile('${esc(f.id)}')">
+          <div class="uploaded-file-info">
+            <div class="uploaded-file-name" title="${esc(f.name)}">📄 ${esc(f.name)}</div>
+            <div class="uploaded-file-meta">${formatFileSize(f.size)} · ${f.rowCount} 筆 × ${f.colCount} 欄${esc(sheetTag)}${missTag}</div>
+          </div>
+          <div class="uploaded-file-actions">
+            ${isActive ? '<span class="uploaded-active-badge">使用中</span>' : '<span style="font-size:0.71rem; color:var(--lp-taupe);">點擊切換</span>'}
+            <button type="button" class="btn-file-remove" title="移除此檔案" onclick="event.stopPropagation(); App.removeUploadedFile('${esc(f.id)}')">×</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function activateUploadedFile(fileId, silent = false) {
+    const entry = state.uploadedFiles.find(f => f.id === fileId);
+    if (!entry) return;
+    state.activeUploadId = entry.id;
+
+    // Sync Excel worksheet selector if multi-sheet workbook
+    const wrap = document.getElementById('sheetSelectorWrap');
+    const sel = document.getElementById('sheetSelector');
+    if (entry.workbook && entry.sheetNames.length > 1) {
+      state.rawWorkbook = { name: entry.name, wb: entry.workbook, fileId: entry.id };
+      sel.innerHTML = entry.sheetNames.map(n => `<option value="${esc(n)}" ${n === entry.activeSheet ? 'selected' : ''}>${esc(n)}</option>`).join('');
+      wrap.style.display = 'block';
+    } else {
+      state.rawWorkbook = entry.workbook ? { name: entry.name, wb: entry.workbook, fileId: entry.id } : null;
+      wrap.style.display = 'none';
+    }
+
+    const displayName = entry.activeSheet ? `${entry.name} [${entry.activeSheet}]` : entry.name;
+    setRawDataset(displayName, entry.rows);
+    renderUploadedFilesList();
+    if (!silent) toast(`已切換至檔案：${displayName}`);
+  }
+
+  function removeUploadedFile(fileId) {
+    const idx = state.uploadedFiles.findIndex(f => f.id === fileId);
+    if (idx === -1) return;
+    const removed = state.uploadedFiles[idx];
+    state.uploadedFiles.splice(idx, 1);
+
+    if (!state.uploadedFiles.length) {
+      clearAllUploadedFiles(true);
+      toast(`已移除「${removed.name}」，上傳區已恢復初始狀態`);
+      return;
+    }
+
+    if (state.activeUploadId === fileId) {
+      const next = state.uploadedFiles[Math.min(idx, state.uploadedFiles.length - 1)];
+      activateUploadedFile(next.id, true);
+      toast(`已移除「${removed.name}」，已自動切換至「${next.name}」`);
+    } else {
+      renderUploadedFilesList();
+      toast(`已從清單移除「${removed.name}」`);
+    }
+  }
+
+  function clearAllUploadedFiles(silent = false) {
+    state.uploadedFiles = [];
+    state.activeUploadId = null;
+    state.rawWorkbook = null;
+    state.datasetName = '';
+    state.rawRows = [];
+    state.rows = [];
+    state.columns = [];
+    state.missingStrategy = 'none';
+    state.missingReport = null;
+    state.previewMode = 'first';
+    state.colTypeOverrides = {};
+    state.valueLabels = {};
+    state.editingLabelCol = null;
+    state.rowFilters = [];
+    state.derivedGroups = [];
+    state.outlierExcludedCols = new Set();
+    state.preOutlierInfo = {};
+    state.coxMultiSelected = null;
+    state.regMultiSelected = null;
+    state.logMultiSelected = null;
+    state.logOutcomeCol = null;
+    state.logPosVal = null;
+    state.activeAnalysis = null;
+
+    const fileInp = document.getElementById('fileInput');
+    if (fileInp) fileInp.value = '';
+    const sheetWrap = document.getElementById('sheetSelectorWrap');
+    if (sheetWrap) sheetWrap.style.display = 'none';
+    const missSel = document.getElementById('missingStrategy');
+    if (missSel) missSel.value = 'none';
+    const missBanner = document.getElementById('missingResultBanner');
+    if (missBanner) { missBanner.style.display = 'none'; missBanner.innerHTML = ''; }
+    const editor = document.getElementById('valueLabelEditorBox');
+    if (editor) editor.style.display = 'none';
+    const chartMount = document.getElementById('chartStudioMount');
+    if (chartMount) chartMount.style.display = 'none';
+    ['mapResultArea', 'medAResultArea', 'medBResultArea'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '';
+    });
+
+    renderUploadedFilesList();
+    updateRibbon();
+    renderDataTab();
+    if (state.wizardOpen) renderTestWizard();
+    if (!silent) toast('已清除所有上傳檔案與暫存預覽資料');
   }
 
   function switchExcelSheet(sheetName) {
     if (!state.rawWorkbook) return;
-    const { name, wb } = state.rawWorkbook;
-    const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' });
+    const { name, wb, fileId } = state.rawWorkbook;
+    const rawParsed = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' });
+    const rows = normalizeRawRows(rawParsed);
+    if (!rows.length) {
+      toast(`工作表「${sheetName}」無有效資料列`);
+      return;
+    }
+    const entry = state.uploadedFiles.find(f => f.id === fileId);
+    if (entry) {
+      entry.activeSheet = sheetName;
+      entry.rows = rows;
+      entry.rowCount = rows.length;
+      entry.colCount = Object.keys(rows[0]).length;
+      entry.missingCells = countMissingInRows(rows);
+    }
     setRawDataset(`${name} [${sheetName}]`, rows);
-    toast(`已切換工作表：${sheetName}`);
+    renderUploadedFilesList();
+    toast(`已切換工作表：${sheetName}（${rows.length} 筆資料）`);
   }
 
   function parseDelimitedText(text, delim = ',', hasHeader = true) {
@@ -499,11 +795,13 @@ const App = (() => {
       return;
     }
     const hasHeader = document.getElementById('pasteHasHeader').checked;
-    const parsed = parseDelimitedText(rawText, ',', hasHeader);
+    const parsed = normalizeRawRows(parseDelimitedText(rawText, ',', hasHeader));
     if (!parsed.length) {
       toast('無法解析貼上內容，請確認至少包含 2 列（含標題列）且以 Tab 或逗號分隔');
       return;
     }
+    state.activeUploadId = null;
+    renderUploadedFilesList();
     document.getElementById('sheetSelectorWrap').style.display = 'none';
     setRawDataset(`貼上表格資料 (N=${parsed.length})`, parsed);
     toast(`✓ 已解析並載入貼上資料（${parsed.length} 筆 × ${Object.keys(parsed[0]).length} 欄）`);
@@ -512,16 +810,19 @@ const App = (() => {
   function loadSample(key, silent = false) {
     const item = SampleDatasets.catalog[key];
     if (!item) return;
+    state.activeUploadId = null;
+    renderUploadedFilesList();
     document.getElementById('sheetSelectorWrap').style.display = 'none';
     state.coxMultiSelected = null;
     state.regMultiSelected = null;
-    setRawDataset(item.name, item.getRows());
+    setRawDataset(item.name, normalizeRawRows(item.getRows()));
     if (!silent) toast(`已載入範例：${item.name}`);
   }
 
   function setRawDataset(name, rawRows) {
+    const cleanRaw = normalizeRawRows(rawRows);
     state.datasetName = name;
-    state.rawRows = rawRows;
+    state.rawRows = cleanRaw;
     state.colTypeOverrides = {};
     state.valueLabels = {};
     state.editingLabelCol = null;
@@ -534,61 +835,136 @@ const App = (() => {
     state.logMultiSelected = null;
     state.logOutcomeCol = null;
     state.logPosVal = null;
+    state.previewMode = 'first';
     const editor = document.getElementById('valueLabelEditorBox');
     if (editor) editor.style.display = 'none';
-    applyMissingStrategy(document.getElementById('missingStrategy').value, true);
+    const selStrategy = document.getElementById('missingStrategy')?.value || 'none';
+    applyMissingStrategy(selStrategy, true);
   }
 
   function applyMissingStrategy(strategy, skipToast = false) {
     state.missingStrategy = strategy;
+    const selEl = document.getElementById('missingStrategy');
+    if (selEl && selEl.value !== strategy) selEl.value = strategy;
+
     const raw = state.rawRows;
-    if (!raw.length) return;
+    if (!raw.length) {
+      state.rows = [];
+      state.columns = [];
+      state.missingReport = null;
+      updateRibbon();
+      renderDataTab();
+      if (!skipToast) toast('請先上傳 Excel / CSV 檔案或載入範例資料後，再選擇缺失值處理策略');
+      return;
+    }
+
+    // Always rebuild strictly from immutable state.rawRows so switching strategies never compounds!
     const colNames = Object.keys(raw[0]);
 
-    // First determine raw numeric vs categorical nature
+    // Determine numeric nature cleanly (respecting manual categorical overrides for imputation!)
     const isNumCol = {};
     colNames.forEach(c => {
-      const nonEmpty = raw.map(r => r[c]).filter(v => v !== '' && v !== null && v !== undefined && String(v).trim() !== 'NA' && String(v).trim() !== 'NaN');
-      const numValid = nonEmpty.filter(v => Number.isFinite(Number(v)));
-      isNumCol[c] = nonEmpty.length > 0 && (numValid.length / nonEmpty.length >= 0.85);
+      const nonEmpty = raw.map(r => r[c]).filter(v => !isMissingToken(v));
+      const numValid = nonEmpty.filter(v => Number.isFinite(parseNumericValue(v)));
+      const rawIsNum = nonEmpty.length > 0 && (numValid.length / nonEmpty.length >= 0.85);
+      const userOverride = state.colTypeOverrides[c];
+      isNumCol[c] = (userOverride === 'binary' || userOverride === 'categorical') ? false : rawIsNum;
     });
 
-    let processed = raw.map(r => {
-      const copy = {};
+    // Standardize raw rows into a fresh working copy and track original missing positions
+    let rawMissingCells = 0;
+    const colMissingCounts = {};
+    colNames.forEach(c => { colMissingCounts[c] = 0; });
+    const originallyMissingRows = new Set();
+
+    let processed = raw.map((r, rIdx) => {
+      const copy = { __rowId: rIdx };
       colNames.forEach(c => {
         const v = r[c];
-        const s = String(v ?? '').trim();
-        if (v === null || v === undefined || s === '' || s.toUpperCase() === 'NA' || s.toUpperCase() === 'NAN' || s.toUpperCase() === 'NULL') {
+        if (isMissingToken(v)) {
           copy[c] = '';
+          rawMissingCells++;
+          colMissingCounts[c]++;
+          originallyMissingRows.add(rIdx);
         } else {
-          copy[c] = isNumCol[c] && Number.isFinite(Number(v)) ? Number(v) : s;
+          const parsedNum = parseNumericValue(v);
+          copy[c] = (isNumCol[c] && Number.isFinite(parsedNum)) ? parsedNum : String(v).trim();
         }
       });
       return copy;
     });
 
+    let droppedRows = 0;
+    let imputedCount = 0;
+    const imputedDetails = [];
+    const imputedCells = new Set(); // "rowId::col"
+
     if (strategy === 'drop_all') {
+      const beforeN = processed.length;
       processed = processed.filter(r => colNames.every(c => r[c] !== ''));
+      droppedRows = beforeN - processed.length;
     } else if (strategy === 'impute_median' || strategy === 'impute_mean') {
       const fillVal = {};
+      const fillMethod = {};
       colNames.forEach(c => {
         const vals = processed.map(r => r[c]).filter(v => v !== '');
         if (!vals.length) { fillVal[c] = ''; return; }
         if (isNumCol[c]) {
-          const nums = vals.map(Number).sort((a, b) => a - b);
+          const nums = vals.map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+          if (!nums.length) { fillVal[c] = ''; return; }
           fillVal[c] = Number((strategy === 'impute_median' ? StatsEngine.quantile(nums, 0.5) : StatsEngine.mean(nums)).toFixed(4));
+          fillMethod[c] = strategy === 'impute_median' ? '中位數' : '平均數';
         } else {
           const freq = {};
           vals.forEach(v => { freq[v] = (freq[v] || 0) + 1; });
           fillVal[c] = Object.entries(freq).sort((a, b) => b[1] - a[1])[0][0];
+          fillMethod[c] = '眾數';
         }
       });
+
+      const perColImputed = {};
       processed = processed.map(r => {
         const out = { ...r };
-        colNames.forEach(c => { if (out[c] === '') out[c] = fillVal[c]; });
+        colNames.forEach(c => {
+          if (out[c] === '' && fillVal[c] !== '') {
+            out[c] = fillVal[c];
+            imputedCount++;
+            perColImputed[c] = (perColImputed[c] || 0) + 1;
+            imputedCells.add(`${r.__rowId}::${c}`);
+          }
+        });
         return out;
       });
+
+      Object.entries(perColImputed).forEach(([col, count]) => {
+        imputedDetails.push({ col, method: fillMethod[col], fillValue: fillVal[col], count });
+      });
     }
+
+    let remainingMissingCells = 0;
+    processed.forEach(r => {
+      colNames.forEach(c => { if (r[c] === '') remainingMissingCells++; });
+    });
+
+    const sparseCols = Object.entries(colMissingCounts)
+      .filter(([, cnt]) => cnt > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([col, cnt]) => ({ col, cnt, pct: (100 * cnt / raw.length) }));
+
+    state.missingReport = {
+      strategy,
+      rawRowCount: raw.length,
+      afterRowCount: processed.length,
+      droppedRows,
+      rawMissingCells,
+      remainingMissingCells,
+      imputedCount,
+      imputedDetails,
+      imputedCells,
+      originallyMissingRows,
+      sparseCols
+    };
 
     // Apply user-defined value labels (e.g. 1 -> 男性, 2 -> 女性) cleanly on top of processed rows
     const labeledCols = Object.keys(state.valueLabels);
@@ -663,7 +1039,7 @@ const App = (() => {
     // Compute 1.5x IQR outlier fences BEFORE applying outlier exclusions (so excluded columns remember their fences)
     state.preOutlierInfo = {};
     if (processed.length) {
-      Object.keys(processed[0]).forEach(col => {
+      Object.keys(processed[0]).filter(c => c !== '__rowId').forEach(col => {
         const nums = StatsEngine.cleanNums(processed.map(r => r[col]));
         const uniq = new Set(nums);
         if (nums.length >= 6 && uniq.size > 2) {
@@ -704,16 +1080,33 @@ const App = (() => {
     renderDataTab();
     if (state.wizardOpen) renderTestWizard();
 
-    if (state.activeTab === 'map') { renderMapControls(); runMapAnalysis(); }
-    else if (state.activeTab === 'medA') { renderMedAControls(); runMedAAnalysis(); }
-    else if (state.activeTab === 'medB') { renderMedBControls(); runMedBAnalysis(); }
+    if (state.rows.length > 0) {
+      if (state.activeTab === 'map') { renderMapControls(); runMapAnalysis(); }
+      else if (state.activeTab === 'medA') { renderMedAControls(); runMedAAnalysis(); }
+      else if (state.activeTab === 'medB') { renderMedBControls(); runMedBAnalysis(); }
+    }
 
-    if (!skipToast) toast('已更新資料前處理設定並重新計算欄位統計');
+    if (!skipToast) {
+      const rep = state.missingReport;
+      if (rep && rep.strategy === 'drop_all') {
+        toast(rep.afterRowCount === 0
+          ? `⚠ 整筆刪除後剩餘 0 筆（建議改用「保留原始缺失」或「插補」）`
+          : `✓ 整筆刪除完成：刪除 ${rep.droppedRows} 筆含缺失列，保留 ${rep.afterRowCount} / ${rep.rawRowCount} 筆`);
+      } else if (rep && (rep.strategy === 'impute_median' || rep.strategy === 'impute_mean')) {
+        toast(rep.imputedCount > 0
+          ? `✓ 缺失值插補完成：已插補 ${rep.imputedCount} 格（涵蓋 ${rep.imputedDetails.length} 個欄位）`
+          : '✓ 資料集目前無缺失格數，無需插補');
+      } else {
+        toast('✓ 已恢復原始資料（各檢定自動排除缺失個案）');
+      }
+    }
   }
 
   function profileColumns() {
-    if (!state.rows.length) { state.columns = []; return; }
-    const colNames = Object.keys(state.rows[0]);
+    if (!state.rawRows.length) { state.columns = []; return; }
+    const colNames = state.rows.length
+      ? Object.keys(state.rows[0]).filter(k => k !== '__rowId')
+      : Object.keys(state.rawRows[0]).filter(k => k !== '__rowId');
     const total = state.rows.length;
 
     state.columns = colNames.map(name => {
@@ -721,7 +1114,7 @@ const App = (() => {
       const nonEmpty = vals.filter(v => v !== '' && v !== null && v !== undefined);
       const missing = total - nonEmpty.length;
       const uniq = [...new Set(nonEmpty.map(v => String(v)))];
-      const numVals = nonEmpty.map(Number).filter(Number.isFinite);
+      const numVals = nonEmpty.map(parseNumericValue).filter(Number.isFinite);
       const isNumeric = nonEmpty.length > 0 && (numVals.length / nonEmpty.length >= 0.88);
 
       let autoType = 'categorical';
@@ -759,7 +1152,7 @@ const App = (() => {
         isNumeric,
         nValid: nonEmpty.length,
         missing,
-        missingPct: (100 * missing / total),
+        missingPct: total > 0 ? (100 * missing / total) : 0,
         uniqueCount: uniq.length,
         levels: uniq.slice(0, 15),
         freq,
@@ -1095,17 +1488,96 @@ const App = (() => {
     document.getElementById('ribbonMissingMode').textContent = modeMap[state.missingStrategy] || '';
   }
 
+  function setPreviewMode(mode) {
+    state.previewMode = mode;
+    renderDataTab();
+  }
+
+  function renderMissingResultBanner() {
+    const el = document.getElementById('missingResultBanner');
+    if (!el) return;
+    const rep = state.missingReport;
+    if (!rep || !state.rawRows.length) {
+      el.style.display = 'none';
+      el.innerHTML = '';
+      return;
+    }
+
+    el.style.display = 'block';
+    el.classList.remove('is-warn');
+
+    if (rep.strategy === 'drop_all' && rep.afterRowCount === 0) {
+      el.classList.add('is-warn');
+      const sparseTxt = rep.sparseCols.map(s => `${esc(s.col)}（缺 ${s.cnt} 筆 / ${s.pct.toFixed(0)}%）`).join('、');
+      el.innerHTML = `
+        <div class="missing-result-title">⚠ 整筆刪除後剩餘 0 筆完整個案（共刪除 ${rep.droppedRows} / ${rep.rawRowCount} 筆）</div>
+        <div>原因：此資料集含高度稀疏欄位（如 ${sparseTxt}），導致每一列至少有一個欄位缺失。</div>
+        <div class="btn-group" style="margin-top:8px;">
+          <button type="button" class="btn-lp btn-sm" onclick="App.applyMissingStrategy('none')">改回「保留原始缺失 (Listwise)」</button>
+          <button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.applyMissingStrategy('impute_median')">改用「中位數 / 眾數插補」</button>
+        </div>`;
+      return;
+    }
+
+    if (rep.strategy === 'drop_all') {
+      el.innerHTML = `
+        <div class="missing-result-title">✓ 已執行「整筆刪除含缺失列 (Complete-Case)」</div>
+        <div>原始 <strong>${rep.rawRowCount}</strong> 筆 → 刪除 <strong>${rep.droppedRows}</strong> 筆含缺失個案 → 保留 <strong>${rep.afterRowCount}</strong> 筆完整個案（剩餘缺失格數：<strong>${rep.remainingMissingCells}</strong>）。</div>`;
+      return;
+    }
+
+    if (rep.strategy === 'impute_median' || rep.strategy === 'impute_mean') {
+      const mLabel = rep.strategy === 'impute_median' ? '中位數 / 眾數插補' : '平均數 / 眾數插補';
+      if (rep.imputedCount === 0) {
+        el.innerHTML = `<div class="missing-result-title">✓ 已套用「${mLabel}」</div><div>原始資料無缺失值（0 格），全數 ${rep.rawRowCount} 筆維持原值。</div>`;
+        return;
+      }
+      const chips = rep.imputedDetails.slice(0, 8).map(d =>
+        `<span class="missing-detail-chip"><strong>${esc(d.col)}</strong>：${d.method} ${esc(d.fillValue)}（補 ${d.count} 筆）</span>`
+      ).join('');
+      const more = rep.imputedDetails.length > 8 ? `<span class="missing-detail-chip">…另有 ${rep.imputedDetails.length - 8} 欄</span>` : '';
+      el.innerHTML = `
+        <div class="missing-result-title">✓ 已完成「${mLabel}」：共插補 ${rep.imputedCount} 格（剩餘缺失：${rep.remainingMissingCells} 格）</div>
+        <div class="missing-detail-chips">${chips}${more}</div>`;
+      return;
+    }
+
+    // strategy === 'none'
+    el.innerHTML = rep.rawMissingCells > 0
+      ? `<div class="missing-result-title">目前模式：保留原始缺失（共偵測到 ${rep.rawMissingCells} 格缺失，分布於 ${rep.originallyMissingRows.size} 筆個案）</div><div>切換上方下拉選單即可即時以原始資料執行「整筆刪除」或「中位數／平均數插補」。</div>`
+      : `<div class="missing-result-title">✓ 原始資料完整無缺失（共 ${rep.rawRowCount} 筆，0 格缺失）</div>`;
+  }
+
   /* -------------------- TAB 01 RENDERING -------------------- */
   function renderDataTab() {
+    renderUploadedFilesList();
+    renderMissingResultBanner();
+
+    if (!state.rawRows.length) {
+      document.getElementById('dataSummaryKpis').innerHTML = `
+        <div class="kpi-tile"><div class="kpi-label">有效總筆數</div><div class="kpi-value">0</div><div class="kpi-sub">尚未載入資料</div></div>
+        <div class="kpi-tile"><div class="kpi-label">連續 / 類別欄位</div><div class="kpi-value">0 / 0</div><div class="kpi-sub">等待上傳檔案</div></div>
+        <div class="kpi-tile"><div class="kpi-label">總缺失格數</div><div class="kpi-value">0</div><div class="kpi-sub">—</div></div>
+        <div class="kpi-tile"><div class="kpi-label">離群值偵測 (1.5×IQR)</div><div class="kpi-value">0</div><div class="kpi-sub">—</div></div>
+      `;
+      renderDataPrepControls();
+      const resetBtn = document.getElementById('btnResetColMeta');
+      if (resetBtn) resetBtn.style.display = 'none';
+      document.getElementById('columnProfileTable').innerHTML = '<div class="empty-data-placeholder">目前尚未上傳資料檔案。請從上方選擇 Excel / CSV 檔案、貼上表格，或點擊載入內建臨床範例資料。</div>';
+      document.getElementById('previewCaption').textContent = '尚未載入資料';
+      document.getElementById('rawPreviewTable').innerHTML = '<div class="empty-data-placeholder">尚無資料可預覽。</div>';
+      return;
+    }
+
     const numCount = state.columns.filter(c => c.type === 'numeric').length;
     const catCount = state.columns.filter(c => c.type !== 'numeric').length;
     const totalMissing = state.columns.reduce((acc, c) => acc + c.missing, 0);
     const totalOutliers = state.columns.reduce((acc, c) => acc + (c.outlierInfo ? c.outlierInfo.count : 0), 0);
 
     document.getElementById('dataSummaryKpis').innerHTML = `
-      <div class="kpi-tile"><div class="kpi-label">有效總筆數</div><div class="kpi-value">${state.rows.length}</div><div class="kpi-sub">${state.rows.length !== state.rawRows.length ? `原 ${state.rawRows.length} 筆（已篩選）` : '獨立觀測列'}</div></div>
+      <div class="kpi-tile"><div class="kpi-label">有效總筆數</div><div class="kpi-value">${state.rows.length}</div><div class="kpi-sub">${state.rows.length !== state.rawRows.length ? `原 ${state.rawRows.length} 筆（已處理/篩選）` : '獨立觀測列'}</div></div>
       <div class="kpi-tile"><div class="kpi-label">連續 / 類別欄位</div><div class="kpi-value">${numCount} / ${catCount}</div><div class="kpi-sub">自動辨識＋可微調</div></div>
-      <div class="kpi-tile"><div class="kpi-label">總缺失格數</div><div class="kpi-value">${totalMissing}</div><div class="kpi-sub">可於上方切換插補</div></div>
+      <div class="kpi-tile"><div class="kpi-label">總缺失格數</div><div class="kpi-value">${totalMissing}</div><div class="kpi-sub">${state.missingReport?.imputedCount ? `已插補 ${state.missingReport.imputedCount} 格` : '可於上方切換策略'}</div></div>
       <div class="kpi-tile"><div class="kpi-label">離群值偵測 (1.5×IQR)</div><div class="kpi-value" style="${totalOutliers > 0 ? 'color:var(--lp-burgundy);' : ''}">${totalOutliers}</div><div class="kpi-sub">${state.outlierExcludedCols.size > 0 ? `已排除 ${state.outlierExcludedCols.size} 欄極端值` : '可於下表一鍵排除'}</div></div>
     `;
 
@@ -1185,15 +1657,46 @@ const App = (() => {
       </table>
     `;
 
-    // Raw preview table (first 15 rows)
-    const previewRows = state.rows.slice(0, 15);
+    // Preview table toggle buttons
+    const tabFirst = document.getElementById('previewTabFirst');
+    const tabAff = document.getElementById('previewTabAffected');
+    if (tabFirst) tabFirst.classList.toggle('active', state.previewMode === 'first');
+    if (tabAff) tabAff.classList.toggle('active', state.previewMode === 'affected');
+
     const cols = state.columns.map(c => c.name);
-    document.getElementById('previewCaption').textContent = `顯示前 ${previewRows.length} 筆 / 共 ${state.rows.length} 筆`;
+    const rep = state.missingReport;
+    const imputedSet = rep?.imputedCells || new Set();
+    const origMissSet = rep?.originallyMissingRows || new Set();
+
+    let previewRows = [];
+    if (state.previewMode === 'affected') {
+      previewRows = state.rows.filter(r => origMissSet.has(r.__rowId)).slice(0, 30);
+      document.getElementById('previewCaption').textContent = previewRows.length
+        ? `顯示 ${previewRows.length} 筆含缺失／已插補個案（綠色標記為插補值）`
+        : '目前保留資料中無原始缺失列（或已由整筆刪除移除）';
+    } else {
+      previewRows = state.rows.slice(0, 15);
+      document.getElementById('previewCaption').textContent = `顯示前 ${previewRows.length} 筆 / 共 ${state.rows.length} 筆`;
+    }
+
+    if (!previewRows.length) {
+      document.getElementById('rawPreviewTable').innerHTML = `<div class="empty-data-placeholder">${state.rows.length === 0 ? '目前篩選或整筆刪除後無保留資料列，請調整缺失值處理策略或篩選條件。' : '目前無含缺失或已插補的資料列可顯示。'}</div>`;
+      return;
+    }
+
     document.getElementById('rawPreviewTable').innerHTML = `
       <table class="lp-table">
-        <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+        <thead><tr><th class="num-right">#</th>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
         <tbody>
-          ${previewRows.map(r => `<tr>${cols.map(c => `<td>${r[c] === '' ? '<span style="color:#B07B65;font-style:italic;">NA</span>' : esc(r[c])}</td>`).join('')}</tr>`).join('')}
+          ${previewRows.map(r => `<tr>
+            <td class="num-right" style="color:var(--lp-muted); font-size:0.75rem;">${(r.__rowId ?? 0) + 1}</td>
+            ${cols.map(c => {
+              const isImp = imputedSet.has(`${r.__rowId}::${c}`);
+              if (r[c] === '') return `<td><span style="color:var(--lp-burgundy); font-style:italic; font-weight:600;">NA</span></td>`;
+              if (isImp) return `<td class="cell-imputed" title="此格原為缺失值，已自動插補">${esc(r[c])}<span class="cell-imputed-tag">已補</span></td>`;
+              return `<td>${esc(r[c])}</td>`;
+            }).join('')}
+          </tr>`).join('')}
         </tbody>
       </table>
     `;
@@ -3994,7 +4497,11 @@ const App = (() => {
     switchTab,
     goToStep,
     handleFileSelect,
+    activateUploadedFile,
+    removeUploadedFile,
+    clearAllUploadedFiles,
     switchExcelSheet,
+    setPreviewMode,
     switchIngestMode,
     fillPasteExample,
     clearPasteInput,
