@@ -7,32 +7,54 @@
 const ChartStudio = (() => {
   const PALETTES = {
     loro_piana: {
-      name: 'Loro Piana 羊絨奢華 (Vicuña & Sage)',
-      colors: ['#8C5035', '#496050', '#B48461', '#3D5265', '#7D3232', '#7C6E63']
+      name: '系統預設 (羊絨暖石 / 胡桃夜色)',
+      colors: ['#8C5035', '#496050', '#B48461', '#3D5265', '#7D3232', '#7C6E63'],
+      textColor: '#211B18',
+      bgColor: '#F3ECE1',
+      plotBgColor: '#EAE0D0',
+      nocturne: { textColor: '#EFE6D8', bgColor: '#26201C', plotBgColor: '#1E1916' }
     },
     spss_classic: {
-      name: 'IBM SPSS 經典期刊 (SPSS Classic)',
-      colors: ['#1F5A9E', '#C0392B', '#2E7D32', '#D68910', '#6C3483', '#117864']
+      name: 'IBM SPSS 經典藍紅綠 (SPSS Classic)',
+      colors: ['#1F5A9E', '#C0392B', '#2E7D32', '#D68910', '#6C3483', '#117864'],
+      textColor: '#000000',
+      bgColor: '#FFFFFF',
+      plotBgColor: '#F0F0F0'
     },
     nature_npg: {
-      name: 'Nature (NPG Publishing)',
-      colors: ['#E64B35', '#4DBBD5', '#00A087', '#3C5488', '#F39B7F', '#8491B4']
+      name: 'Nature (NPG 期刊配色)',
+      colors: ['#E64B35', '#4DBBD5', '#00A087', '#3C5488', '#F39B7F', '#8491B4'],
+      textColor: '#1A1A1A',
+      bgColor: '#FFFFFF',
+      plotBgColor: '#FAFAFA'
     },
     nejm: {
       name: 'NEJM 新英格蘭醫學期刊',
-      colors: ['#BC3C29', '#0072B5', '#E18727', '#20854E', '#7876B1', '#6F99AD']
+      colors: ['#BC3C29', '#0072B5', '#E18727', '#20854E', '#7876B1', '#6F99AD'],
+      textColor: '#1B2430',
+      bgColor: '#FFFFFF',
+      plotBgColor: '#F6F9FC'
     },
     lancet: {
       name: 'The Lancet 刺胳針',
-      colors: ['#00468B', '#ED0000', '#42B540', '#0099B4', '#925E9F', '#FDAF91']
+      colors: ['#00468B', '#ED0000', '#42B540', '#0099B4', '#925E9F', '#FDAF91'],
+      textColor: '#141C24',
+      bgColor: '#FFFFFF',
+      plotBgColor: '#F4F7FA'
     },
     jama: {
       name: 'JAMA 美國醫學會雜誌',
-      colors: ['#374E55', '#DF8F44', '#00A1D5', '#B24745', '#79AF97', '#6A6599']
+      colors: ['#374E55', '#DF8F44', '#00A1D5', '#B24745', '#79AF97', '#6A6599'],
+      textColor: '#1E2428',
+      bgColor: '#FFFFFF',
+      plotBgColor: '#F6F5F0'
     },
     monochrome: {
       name: '極簡黑白印刷 (Monochrome Ink)',
-      colors: ['#231F1D', '#6E635B', '#A3988E', '#444444', '#888888', '#BBBBBB']
+      colors: ['#231F1D', '#6E635B', '#A3988E', '#444444', '#888888', '#BBBBBB'],
+      textColor: '#000000',
+      bgColor: '#FFFFFF',
+      plotBgColor: '#FFFFFF'
     }
   };
 
@@ -116,7 +138,7 @@ const ChartStudio = (() => {
 
   function renderFrameAndAxes(svgParts, cfg, box, xAxis, yAxis, xCatLabels = null) {
     const { left, top, w, h } = box;
-    const plotFill = cfg.frameStyle === 'spss_box' ? '#F2F2F2' : (cfg.frameStyle === 'seaborn_despine' ? '#FFFFFF' : cfg.plotBgColor);
+    const plotFill = cfg.plotBgColor || (cfg.frameStyle === 'spss_box' ? '#F2F2F2' : '#FFFFFF');
     const axisStroke = (cfg.frameStyle === 'spss_box' || cfg.textColor === '#000000' || cfg.textColor === '#111111') ? '#000000' : '#4A423D';
 
     svgParts.push(`<rect x="${left}" y="${top}" width="${w}" height="${h}" fill="${esc(plotFill)}"/>`);

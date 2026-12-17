@@ -2627,7 +2627,7 @@ const App = (() => {
         height: 500
       },
       loro_piana: {
-        label: 'Loro Piana 典藏版',
+        label: '系統預設版',
         bgColor: isNoc ? '#26201C' : '#F3ECE1',
         plotBgColor: isNoc ? '#1E1916' : '#EAE0D0',
         textColor: isNoc ? '#EFE6D8' : '#211B18',
@@ -2915,10 +2915,25 @@ const App = (() => {
   }
 
   function onPaletteChange(palKey) {
+    const pal = ChartStudio.PALETTES[palKey] || ChartStudio.PALETTES.loro_piana;
+    const themeCols = (palKey === 'loro_piana' && state.theme === 'nocturne' && pal.nocturne) ? pal.nocturne : pal;
     state.chartCustomCfg.paletteKey = palKey;
     state.chartCustomCfg.customColors = [];
+    if (themeCols.textColor) {
+      state.chartCustomCfg.textColor = themeCols.textColor;
+      document.getElementById('stTextColor').value = themeCols.textColor;
+    }
+    if (themeCols.bgColor) {
+      state.chartCustomCfg.bgColor = themeCols.bgColor;
+      document.getElementById('stBgColor').value = themeCols.bgColor;
+    }
+    if (themeCols.plotBgColor) {
+      state.chartCustomCfg.plotBgColor = themeCols.plotBgColor;
+      document.getElementById('stPlotBgColor').value = themeCols.plotBgColor;
+    }
     renderColorSwatchInputs();
     updateChartStyle();
+    toast(`✦ 已套用「${pal.name}」完整配色（含各組色票、文字色、畫布底與圖區底）`);
   }
 
   function onCustomSwatch(idx, hex) {
@@ -2971,7 +2986,7 @@ const App = (() => {
     if (!state.activeAnalysis) return;
     state.activeChartPreset = 'loro_piana';
     mountActiveChart(state.activeAnalysis);
-    toast('已重設圖表樣式為 Loro Piana 預設值');
+    toast('已重設圖表樣式為系統預設值');
   }
 
   function drawActiveChart() {
