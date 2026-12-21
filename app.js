@@ -163,12 +163,12 @@ const App = (() => {
     rawRows: [],
     rows: [],
     columns: [], // [{ name, type: 'numeric'|'binary'|'categorical', autoType, isOverridden, isNumeric, missing, uniqueCount, levels, desc }]
-    missingStrategy: 'none',
+    missingStrategy: 'drop_all',
     missingScopeMode: 'all', // 'all' | 'selected'
     missingScopeUserTouched: false,
     missingTargetCols: new Set(),
     missingReport: null,
-    previewMode: 'first', // 'first' | 'affected'
+    previewMode: 'first', // 'first' | 'affected' | 'removed'
     colTypeOverrides: {}, // { [colName]: 'numeric' | 'binary' | 'categorical' }
     valueLabels: {},      // { [colName]: { [rawVal]: labelText } }
     editingLabelCol: null,
@@ -178,6 +178,7 @@ const App = (() => {
     preOutlierInfo: {},   // { [col]: { count, lowerFence, upperFence, samples } }
     ingestMode: 'file',
 
+    statsCategory: 'map', // 'map' | 'medA' | 'medB'
     activeScenario: 'two_ind',
     userChosenBranch: 'auto', // 'auto' | 'parametric' | 'nonparametric'
     chartVariant: 'default',
@@ -198,6 +199,8 @@ const App = (() => {
     medBSub: 'risk2x2',
     riskInputMode: 'dataset', // 'dataset' | 'manual'
 
+    chartGalleryType: 'from_stats',
+    lastStatsAnalysis: null,
     activeAnalysis: null, // { id, moduleTitle, subtitle, rationaleHtml, tablesHtml, interpretation, chartSpec, chartSvg }
     chartCustomCfg: {},
     activeChartPreset: 'loro_piana',
@@ -216,7 +219,13 @@ const App = (() => {
     setupGlobalPasteHandler();
     setupTermTooltips();
     checkPythonBackend();
-    loadSample('clinical_master', true);
+
+    const { label, ...presetProps } = getChartPresetConfig('loro_piana');
+    state.chartCustomCfg = { ...ChartStudio.defaultConfig(), ...presetProps, customColors: [] };
+    syncStudioInputsFromCfg();
+    renderEmptyChartStage();
+    updateRibbon();
+    renderDataTab();
   }
 
   function applyTheme(theme, redraw = true) {
@@ -288,6 +297,50 @@ const App = (() => {
       .replace(/"/g, '&quot;');
   }
 
+  function escJsAttr(str) {
+    return String(str ?? '')
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r/g, '')
+      .replace(/\n/g, '\\n')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function renderEmptyChartStage(customMsg = null) {
+    const box = document.getElementById('chartCanvasBox');
+    if (!box) return;
+    const msg = customMsg || '請先於「01 資料上傳」上傳 Excel / CSV 檔案，即可於此點選 10 種圖表類型即時出圖。';
+    box.innerHTML = `<div class="empty-data-placeholder" style="min-height:320px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px;">
+      <div style="font-family:var(--font-serif); font-size:1.2rem; color:var(--lp-espresso);">尚無可顯示的統計圖表</div>
+      <div>${esc(msg)}</div>
+      ${!state.rawRows.length ? `<button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.goToStep('data')">← 前往第 1 步上傳資料</button>` : ''}
+    </div>`;
+  }
+
+  function emptyDatasetPromptHtml(moduleLabel = '此分析模組') {
+    if (state.rawRows.length > 0 && state.rows.length === 0) {
+      return `
+        <div class="lp-card" style="text-align:center; padding:36px 24px;">
+          <div style="font-family:var(--font-serif); font-size:1.3rem; color:var(--lp-burgundy); margin-bottom:8px;">目前清理後有效筆數為 0 筆</div>
+          <p style="color:var(--lp-taupe); font-size:0.88rem; max-width:500px; margin:0 auto 16px;">
+            目前已上傳「${esc(state.datasetName)}」（原始 ${state.rawRows.length} 筆），但因整筆刪除條件涵蓋高缺失欄位而剩餘 0 筆。請返回第 2 步改選「指定關鍵欄位」或「插補策略」。
+          </p>
+          <button type="button" class="btn-lp btn-lp-primary" onclick="App.goToStep('clean')">← 返回第 2 步：02 缺失值清理</button>
+        </div>`;
+    }
+    return `
+      <div class="lp-card" style="text-align:center; padding:36px 24px;">
+        <div style="font-family:var(--font-serif); font-size:1.3rem; color:var(--lp-espresso); margin-bottom:8px;">尚未上傳研究資料集</div>
+        <p style="color:var(--lp-taupe); font-size:0.88rem; max-width:500px; margin:0 auto 16px;">
+          請先至「第一步：01 資料上傳」上傳 Excel (.xlsx / .xls) 或 CSV 檔案（或直接貼上表格），系統即會自動清理缺失值並啟用${esc(moduleLabel)}。
+        </p>
+        <button type="button" class="btn-lp btn-lp-primary" onclick="App.goToStep('data')">← 前往第 1 步：01 資料上傳</button>
+      </div>`;
+  }
+
   function fmtP(p) {
     if (p === null || p === undefined || Number.isNaN(p)) return '—';
     const star = p < 0.05 ? ' *' : '';
@@ -296,25 +349,47 @@ const App = (() => {
   }
 
   function switchTab(tabId) {
+    if (tabId === 'map' || tabId === 'medA' || tabId === 'medB') {
+      state.statsCategory = tabId;
+      tabId = 'stats';
+    }
     state.activeTab = tabId;
     document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
     document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabId}`));
 
-    const showChart = (tabId === 'map' || tabId === 'medA' || tabId === 'medB') && state.activeAnalysis?.chartSpec;
-    document.getElementById('chartStudioMount').style.display = showChart ? 'block' : 'none';
+    if (tabId === 'data' || tabId === 'clean') {
+      renderDataTab();
+    } else if (tabId === 'stats') {
+      selectStatsCategory(state.statsCategory);
+    } else if (tabId === 'charts') {
+      renderChartsTab();
+    } else if (tabId === 'vault') {
+      renderVault();
+    }
+  }
 
-    if (tabId === 'map') {
+  function selectStatsCategory(cat) {
+    state.statsCategory = cat;
+    document.querySelectorAll('#statsCategoryBar .stats-cat-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.stcat === cat);
+    });
+    const pMap = document.getElementById('statsPaneMap');
+    const pMedA = document.getElementById('statsPaneMedA');
+    const pMedB = document.getElementById('statsPaneMedB');
+    if (pMap) pMap.style.display = cat === 'map' ? 'block' : 'none';
+    if (pMedA) pMedA.style.display = cat === 'medA' ? 'block' : 'none';
+    if (pMedB) pMedB.style.display = cat === 'medB' ? 'block' : 'none';
+
+    if (cat === 'map') {
       renderMapControls();
       runMapAnalysis();
       if (state.wizardOpen) renderTestWizard();
-    } else if (tabId === 'medA') {
+    } else if (cat === 'medA') {
       renderMedAControls();
       runMedAAnalysis();
-    } else if (tabId === 'medB') {
+    } else if (cat === 'medB') {
       renderMedBControls();
       runMedBAnalysis();
-    } else if (tabId === 'vault') {
-      renderVault();
     }
   }
 
@@ -552,16 +627,19 @@ const App = (() => {
     listEl.innerHTML = state.uploadedFiles.map(f => {
       const isActive = f.id === state.activeUploadId;
       const sheetTag = f.sheetNames.length > 1 ? ` · 工作表：${f.activeSheet} (共 ${f.sheetNames.length} 頁)` : (f.activeSheet ? ` · ${f.activeSheet}` : '');
-      const missTag = f.missingCells > 0 ? ` · 含 ${f.missingCells} 格缺失` : ' · 無缺失';
+      const missTag = f.missingCells > 0 ? ` · 原始含 ${f.missingCells} 格缺失` : ' · 無缺失';
+      const rowMeta = (isActive && state.rawRows.length)
+        ? `原始 ${f.rowCount} 筆 → 有效 ${state.rows.length} 筆 × ${f.colCount} 欄`
+        : `原始 ${f.rowCount} 筆 × ${f.colCount} 欄`;
       return `
-        <div class="uploaded-file-item ${isActive ? 'active' : ''}" onclick="App.activateUploadedFile('${esc(f.id)}')">
+        <div class="uploaded-file-item ${isActive ? 'active' : ''}" onclick="App.activateUploadedFile('${escJsAttr(f.id)}')">
           <div class="uploaded-file-info">
             <div class="uploaded-file-name" title="${esc(f.name)}">📄 ${esc(f.name)}</div>
-            <div class="uploaded-file-meta">${formatFileSize(f.size)} · ${f.rowCount} 筆 × ${f.colCount} 欄${esc(sheetTag)}${missTag}</div>
+            <div class="uploaded-file-meta">${formatFileSize(f.size)} · ${rowMeta}${esc(sheetTag)}${missTag}</div>
           </div>
           <div class="uploaded-file-actions">
             ${isActive ? '<span class="uploaded-active-badge">使用中</span>' : '<span style="font-size:0.71rem; color:var(--lp-taupe);">點擊切換</span>'}
-            <button type="button" class="btn-file-remove" title="移除此檔案" onclick="event.stopPropagation(); App.removeUploadedFile('${esc(f.id)}')">×</button>
+            <button type="button" class="btn-file-remove" title="移除此檔案" onclick="event.stopPropagation(); App.removeUploadedFile('${escJsAttr(f.id)}')">×</button>
           </div>
         </div>`;
     }).join('');
@@ -620,7 +698,7 @@ const App = (() => {
     state.rawRows = [];
     state.rows = [];
     state.columns = [];
-    state.missingStrategy = 'none';
+    state.missingStrategy = 'drop_all';
     state.missingScopeMode = 'all';
     state.missingScopeUserTouched = false;
     state.missingTargetCols = new Set();
@@ -638,6 +716,7 @@ const App = (() => {
     state.logMultiSelected = null;
     state.logOutcomeCol = null;
     state.logPosVal = null;
+    state.lastStatsAnalysis = null;
     state.activeAnalysis = null;
 
     const fileInp = document.getElementById('fileInput');
@@ -645,24 +724,25 @@ const App = (() => {
     const sheetWrap = document.getElementById('sheetSelectorWrap');
     if (sheetWrap) sheetWrap.style.display = 'none';
     const missSel = document.getElementById('missingStrategy');
-    if (missSel) missSel.value = 'none';
+    if (missSel) missSel.value = 'drop_all';
     const missBanner = document.getElementById('missingResultBanner');
     if (missBanner) { missBanner.style.display = 'none'; missBanner.innerHTML = ''; }
     const scopeBox = document.getElementById('missingColScopeBox');
     if (scopeBox) { scopeBox.style.display = 'none'; scopeBox.innerHTML = ''; }
     const editor = document.getElementById('valueLabelEditorBox');
     if (editor) editor.style.display = 'none';
-    const chartMount = document.getElementById('chartStudioMount');
-    if (chartMount) chartMount.style.display = 'none';
     ['mapResultArea', 'medAResultArea', 'medBResultArea'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.innerHTML = '';
     });
 
+    renderEmptyChartStage();
     renderUploadedFilesList();
     updateRibbon();
     renderDataTab();
     if (state.wizardOpen) renderTestWizard();
+    if (state.activeTab === 'stats') selectStatsCategory(state.statsCategory);
+    if (state.activeTab === 'charts') renderChartsTab();
     if (!silent) toast('已清除所有上傳檔案與暫存預覽資料');
   }
 
@@ -772,26 +852,6 @@ const App = (() => {
     });
   }
 
-  function fillPasteExample() {
-    const sample = [
-      'Group_Code\tSex_Code\tAge\tSBP_Pre\tSBP_Post\tCRP_mgL',
-      '1\t1\t58\t148\t131\t4.2',
-      '1\t2\t64\t152\t135\t5.1',
-      '1\t1\t61\t145\t129\t3.8',
-      '1\t2\t55\t139\t126\t2.9',
-      '1\t1\t67\t156\t138\t6.4',
-      '1\t2\t60\t149\t133\t4.5',
-      '2\t1\t59\t146\t142\t7.8',
-      '2\t2\t63\t150\t147\t9.2',
-      '2\t1\t66\t154\t151\t11.4',
-      '2\t2\t57\t141\t139\t6.8',
-      '2\t1\t62\t147\t144\t8.5',
-      '2\t2\t65\t151\t148\t10.1'
-    ].join('\n');
-    document.getElementById('pasteDataInput').value = sample;
-    toast('已填入含數字代碼 (1/2) 之貼上範例，可按「解析並載入資料」試用');
-  }
-
   function clearPasteInput() {
     document.getElementById('pasteDataInput').value = '';
   }
@@ -811,20 +871,8 @@ const App = (() => {
     state.activeUploadId = null;
     renderUploadedFilesList();
     document.getElementById('sheetSelectorWrap').style.display = 'none';
-    setRawDataset(`貼上表格資料 (N=${parsed.length})`, parsed);
-    toast(`✓ 已解析並載入貼上資料（${parsed.length} 筆 × ${Object.keys(parsed[0]).length} 欄）`);
-  }
-
-  function loadSample(key, silent = false) {
-    const item = SampleDatasets.catalog[key];
-    if (!item) return;
-    state.activeUploadId = null;
-    renderUploadedFilesList();
-    document.getElementById('sheetSelectorWrap').style.display = 'none';
-    state.coxMultiSelected = null;
-    state.regMultiSelected = null;
-    setRawDataset(item.name, normalizeRawRows(item.getRows()));
-    if (!silent) toast(`已載入範例：${item.name}`);
+    setRawDataset(`貼上表格資料 (原始 ${parsed.length} 筆)`, parsed);
+    toast(`✓ 已解析並載入貼上資料（有效總筆數 ${state.rows.length} 筆 × ${state.columns.length} 欄）`);
   }
 
   function setRawDataset(name, rawRows) {
@@ -843,14 +891,17 @@ const App = (() => {
     state.logMultiSelected = null;
     state.logOutcomeCol = null;
     state.logPosVal = null;
+    state.lastStatsAnalysis = null;
+    state.activeAnalysis = null;
     state.missingScopeMode = 'all';
     state.missingScopeUserTouched = false;
     state.missingTargetCols = new Set();
     state.previewMode = 'first';
     const editor = document.getElementById('valueLabelEditorBox');
     if (editor) editor.style.display = 'none';
-    const selStrategy = document.getElementById('missingStrategy')?.value || 'none';
-    applyMissingStrategy(selStrategy, true);
+    const selEl = document.getElementById('missingStrategy');
+    if (selEl) selEl.value = 'drop_all';
+    applyMissingStrategy('drop_all', true);
   }
 
   function applyMissingStrategy(strategy, skipToast = false) {
@@ -865,7 +916,7 @@ const App = (() => {
       state.missingReport = null;
       updateRibbon();
       renderDataTab();
-      if (!skipToast) toast('請先上傳 Excel / CSV 檔案或載入範例資料後，再選擇缺失值處理策略');
+      if (!skipToast) toast('請先於「01 資料上傳」選擇 Excel / CSV 檔案或貼上資料後，再選擇缺失值處理策略');
       return;
     }
 
@@ -924,16 +975,31 @@ const App = (() => {
     const detectedCoreAll = nonEmptyCols.filter(c => corePattern.test(c) && (colMissingCounts[c] / raw.length) < 0.5);
     const detectedCoreWithMissing = detectedCoreAll.filter(c => colMissingCounts[c] > 0);
 
-    if (strategy === 'drop_all' && !state.missingScopeUserTouched && nonEmptyCols.length > 10) {
-      if (detectedCoreAll.length > 0) {
-        state.missingScopeMode = 'selected';
-        state.missingTargetCols = new Set(detectedCoreWithMissing);
-      } else {
-        // Fallback for wide non-omics tables: primary leading columns (first 6) with <20% missing
-        const leadMiss = nonEmptyCols.slice(0, 6).filter(c => colMissingCounts[c] > 0 && (colMissingCounts[c] / raw.length) < 0.2);
-        if (leadMiss.length > 0) {
+    if (strategy === 'drop_all' && !state.missingScopeUserTouched) {
+      if (nonEmptyCols.length > 10) {
+        if (detectedCoreAll.length > 0) {
           state.missingScopeMode = 'selected';
-          state.missingTargetCols = new Set(leadMiss);
+          state.missingTargetCols = new Set(detectedCoreWithMissing);
+        } else {
+          // Fallback for wide non-omics tables: primary leading columns (first 6) with <20% missing
+          const leadMiss = nonEmptyCols.slice(0, 6).filter(c => colMissingCounts[c] > 0 && (colMissingCounts[c] / raw.length) < 0.2);
+          if (leadMiss.length > 0) {
+            state.missingScopeMode = 'selected';
+            state.missingTargetCols = new Set(leadMiss);
+          }
+        }
+      } else {
+        // For compact tables (<=10 cols): check all non-empty cols UNLESS >=50% sparse notes columns would drop >=50% of rows
+        const sparseHighCols = nonEmptyCols.filter(c => (colMissingCounts[c] / raw.length) >= 0.5);
+        const nonSparseMiss = nonEmptyCols.filter(c => colMissingCounts[c] > 0 && (colMissingCounts[c] / raw.length) < 0.5);
+        const keptAllCount = nonEmptyCols.length > 0
+          ? processed.filter(r => nonEmptyCols.every(c => r[c] !== '')).length
+          : processed.length;
+        if (sparseHighCols.length > 0 && keptAllCount <= raw.length * 0.5 && nonSparseMiss.length > 0) {
+          state.missingScopeMode = 'selected';
+          state.missingTargetCols = new Set(nonSparseMiss);
+        } else {
+          state.missingScopeMode = 'all';
         }
       }
     } else if ((strategy === 'impute_median' || strategy === 'impute_mean') && !state.missingScopeUserTouched) {
@@ -944,10 +1010,20 @@ const App = (() => {
       ? [...state.missingTargetCols].filter(c => nonEmptyCols.includes(c))
       : nonEmptyCols;
 
+    const removedRows = [];
     if (strategy === 'drop_all') {
       if (targetCols.length > 0) {
         const beforeN = processed.length;
-        processed = processed.filter(r => targetCols.every(c => r[c] !== ''));
+        const kept = [];
+        processed.forEach(r => {
+          const missCols = targetCols.filter(c => r[c] === '');
+          if (missCols.length === 0) {
+            kept.push(r);
+          } else {
+            removedRows.push({ ...r, __missingCols: missCols });
+          }
+        });
+        processed = kept;
         droppedRows = beforeN - processed.length;
       }
     } else if (strategy === 'impute_median' || strategy === 'impute_mean') {
@@ -1020,6 +1096,7 @@ const App = (() => {
       imputedDetails,
       imputedCells,
       originallyMissingRows,
+      removedRows,
       sparseCols
     };
 
@@ -1132,15 +1209,18 @@ const App = (() => {
     }
 
     state.rows = processed;
+    state.lastStatsAnalysis = null;
     profileColumns();
     updateRibbon();
     renderDataTab();
     if (state.wizardOpen) renderTestWizard();
 
-    if (state.rows.length > 0) {
-      if (state.activeTab === 'map') { renderMapControls(); runMapAnalysis(); }
-      else if (state.activeTab === 'medA') { renderMedAControls(); runMedAAnalysis(); }
-      else if (state.activeTab === 'medB') { renderMedBControls(); runMedBAnalysis(); }
+    if (state.activeTab === 'stats') {
+      selectStatsCategory(state.statsCategory);
+    } else if (state.activeTab === 'charts') {
+      renderChartsTab();
+    } else if (state.activeTab === 'vault') {
+      renderVault();
     }
 
     if (!skipToast) {
@@ -1272,7 +1352,7 @@ const App = (() => {
         </div>
         <div class="btn-group">
           <button class="btn-lp btn-sm btn-lp-primary" onclick="App.applyValueLabels()">套用標籤</button>
-          <button class="btn-lp btn-sm" onclick="App.clearValueLabels('${esc(colName).replace(/'/g, "\\'")}')">還原原始代碼</button>
+          <button class="btn-lp btn-sm" onclick="App.clearValueLabels('${escJsAttr(colName)}')">還原原始代碼</button>
           <button class="btn-lp btn-sm" onclick="App.closeValueLabelEditor()">關閉</button>
         </div>
       </div>
@@ -1370,7 +1450,7 @@ const App = (() => {
       ? state.derivedGroups.map(dg => `
           <span class="filter-chip derived-chip">
             <span>✦ <strong>${esc(dg.newCol)}</strong>（由 ${esc(dg.sourceCol)} 切分）</span>
-            <button type="button" title="移除此衍生分組欄" onclick="App.removeDerivedGroup('${esc(dg.newCol).replace(/'/g, "\\'")}')">×</button>
+            <button type="button" title="移除此衍生分組欄" onclick="App.removeDerivedGroup('${escJsAttr(dg.newCol)}')">×</button>
           </span>`).join('')
       : '';
 
@@ -1493,7 +1573,7 @@ const App = (() => {
       cutoff: mode === 'custom' ? Number(customVal) : null
     });
     applyMissingStrategy(state.missingStrategy, true);
-    toast(`✦ 已產生新分組欄位「${newCol}」，可直接於 02–04 頁選用！`);
+    toast(`✦ 已產生新分組欄位「${newCol}」，可直接於第 3 步統計分析與第 4 步圖表繪製選用！`);
   }
 
   function removeDerivedGroup(newCol) {
@@ -1572,7 +1652,7 @@ const App = (() => {
     if (isSel) {
       const items = rep.colsWithPartialMissing.map(item => {
         const ck = state.missingTargetCols.has(item.col);
-        const safeColJs = esc(item.col).replace(/'/g, "\\'");
+        const safeColJs = escJsAttr(item.col);
         return `<label class="missing-col-chk-item" title="${esc(item.col)}（缺失 ${item.cnt} 筆 / ${item.pct.toFixed(1)}%）">
           <input type="checkbox" ${ck ? 'checked' : ''} onchange="App.toggleMissingTargetCol('${safeColJs}', this.checked)" />
           <span class="missing-col-chk-name">${esc(item.col)}</span>
@@ -1608,26 +1688,30 @@ const App = (() => {
   }
 
   function updateRibbon() {
-    document.getElementById('ribbonDatasetName').textContent = state.datasetName || '未載入';
+    document.getElementById('ribbonDatasetName').textContent = state.datasetName || '尚未上傳檔案';
     const curN = state.rows.length;
     const rawN = state.rawRows.length;
-    if (!rawN) {
-      document.getElementById('ribbonRowCount').textContent = '0';
-    } else if (state.missingStrategy === 'drop_all' && curN !== rawN) {
-      document.getElementById('ribbonRowCount').textContent = `${curN}（已刪除 ${rawN - curN} 筆缺失/篩選列，原 ${rawN} 筆）`;
-    } else if (curN !== rawN) {
-      document.getElementById('ribbonRowCount').textContent = `${curN}（原 ${rawN} 筆，已篩選）`;
-    } else {
-      document.getElementById('ribbonRowCount').textContent = String(curN);
+    const rawEl = document.getElementById('ribbonRawCount');
+    if (rawEl) rawEl.textContent = String(rawN);
+    document.getElementById('ribbonRowCount').textContent = String(curN);
+    document.getElementById('ribbonColCount').textContent = String(state.columns.length);
+
+    const rep = state.missingReport;
+    let modeTxt = '等待上傳資料';
+    if (rawN > 0) {
+      if (state.missingStrategy === 'drop_all') {
+        modeTxt = rep?.droppedRows > 0
+          ? `已剔除 ${rep.droppedRows} 筆缺失列`
+          : (curN !== rawN ? `已篩選保留 ${curN} 筆` : '完整個案無缺失');
+      } else if (state.missingStrategy === 'impute_median') {
+        modeTxt = rep?.imputedCount > 0 ? `中位數插補 (${rep.imputedCount} 格)` : '中位數插補 (無缺失)';
+      } else if (state.missingStrategy === 'impute_mean') {
+        modeTxt = rep?.imputedCount > 0 ? `平均數插補 (${rep.imputedCount} 格)` : '平均數插補 (無缺失)';
+      } else {
+        modeTxt = '保留原始缺失 (Listwise)';
+      }
     }
-    document.getElementById('ribbonColCount').textContent = state.columns.length;
-    const modeMap = {
-      none: '各檢定自動排除缺失 (Listwise)',
-      drop_all: '整筆完整個案 (Complete-Case)',
-      impute_median: '中位數 / 眾數插補',
-      impute_mean: '平均數 / 眾數插補'
-    };
-    document.getElementById('ribbonMissingMode').textContent = modeMap[state.missingStrategy] || '';
+    document.getElementById('ribbonMissingMode').textContent = modeTxt;
   }
 
   function setPreviewMode(mode) {
@@ -1715,23 +1799,157 @@ const App = (() => {
       : `<div class="missing-result-title">✓ 原始資料完整無缺失（共 ${rep.rawRowCount} 筆，0 格缺失）</div>`;
   }
 
-  /* -------------------- TAB 01 RENDERING -------------------- */
+  /* -------------------- STEP 01 & STEP 02 RENDERING -------------------- */
+  function renderUploadStep() {
+    const kpiEl = document.getElementById('uploadSummaryKpis');
+    const hintEl = document.getElementById('step1CleanHintBanner');
+    const capEl = document.getElementById('uploadPreviewCaption');
+    const tblEl = document.getElementById('uploadQuickPreviewTable');
+    const nextTitleEl = document.getElementById('step1NextTitle');
+    const nextSubEl = document.getElementById('step1NextSub');
+    const expSumEl = document.getElementById('exportDatasetSummaryText');
+
+    const rawN = state.rawRows.length;
+    const validN = state.rows.length;
+    const rep = state.missingReport;
+
+    if (!rawN) {
+      if (kpiEl) {
+        kpiEl.innerHTML = `
+          <div class="kpi-tile"><div class="kpi-label">原始讀取筆數</div><div class="kpi-value">0</div><div class="kpi-sub">等待上傳檔案</div></div>
+          <div class="kpi-tile"><div class="kpi-label">清理後有效總筆數</div><div class="kpi-value" style="color:var(--lp-kummel);">0</div><div class="kpi-sub">自動剔除缺失後顯示</div></div>
+          <div class="kpi-tile"><div class="kpi-label">變數欄位總數</div><div class="kpi-value">0</div><div class="kpi-sub">連續 / 類別自動辨識</div></div>
+          <div class="kpi-tile"><div class="kpi-label">原始缺失格數</div><div class="kpi-value">0</div><div class="kpi-sub">支援 NA / 空白 / #N/A</div></div>
+        `;
+      }
+      if (hintEl) {
+        hintEl.style.display = 'block';
+        hintEl.innerHTML = `
+          <div style="font-weight:700; color:var(--lp-espresso); margin-bottom:6px;">✦ 五步驟直覺分析流程指引</div>
+          <div style="display:grid; gap:4px; font-size:0.81rem;">
+            <div><strong>01 資料上傳</strong>：從左側上傳您的 Excel (.xlsx / .xls) 或 CSV 檔案（可一次多選或 Ctrl+V 貼上）。</div>
+            <div><strong>02 缺失值清理</strong>：系統自動清理缺失並算出「有效總筆數」，可檢視被剔除列或切換插補。</div>
+            <div><strong>03 統計分析</strong>：執行 t 檢定、ANOVA、卡方、Kaplan-Meier、Cox、羅吉斯與 ROC 分析。</div>
+            <div><strong>04 圖表繪製</strong>：直接點選 10 種視覺化圖表卡片、挑選 X / Y 欄位即刻出圖與套用期刊規格。</div>
+            <div><strong>05 結果匯出</strong>：下載清理後 Excel / CSV，或自訂勾選多篇報告匯出為 Word (.docx) / PDF / ZIP。</div>
+          </div>`;
+      }
+      if (capEl) capEl.textContent = '尚未上傳檔案';
+      if (tblEl) tblEl.innerHTML = '<div class="empty-data-placeholder">請於上方點擊選擇 Excel (.xlsx / .xls) 或 CSV 檔案上傳，或切換至「Excel / SPSS 貼上」直接貼入資料。</div>';
+      if (nextTitleEl) nextTitleEl.textContent = '上傳研究資料檔案後，請前往「第二步：02 缺失值清理」';
+      if (nextSubEl) nextSubEl.textContent = '系統會在上傳瞬間自動清理核心缺失值並顯示正確的「有效總筆數」。';
+      if (expSumEl) expSumEl.innerHTML = '目前尚未上傳研究資料集。請先於「<a href="javascript:void(0)" onclick="App.goToStep(\'data\')" style="color:var(--lp-kummel); font-weight:600;">01 資料上傳</a>」載入檔案後，即可在此匯出清理後的 Excel / CSV 資料集。';
+      return;
+    }
+
+    const numCount = state.columns.filter(c => c.type === 'numeric').length;
+    const catCount = state.columns.filter(c => c.type !== 'numeric').length;
+    const dropped = rep?.droppedRows || 0;
+    const imputed = rep?.imputedCount || 0;
+    const validSub = dropped > 0
+      ? `已自動剔除 ${dropped} 筆缺失列`
+      : (imputed > 0 ? `已插補 ${imputed} 格缺失` : (validN !== rawN ? `已篩選保留 ${validN} 筆` : '無缺失刪減（完整保留）'));
+
+    if (kpiEl) {
+      kpiEl.innerHTML = `
+        <div class="kpi-tile"><div class="kpi-label">原始讀取筆數</div><div class="kpi-value">${rawN}</div><div class="kpi-sub">原始檔案資料列數</div></div>
+        <div class="kpi-tile"><div class="kpi-label">清理後有效總筆數</div><div class="kpi-value" style="color:var(--lp-kummel);">${validN}</div><div class="kpi-sub">${esc(validSub)}</div></div>
+        <div class="kpi-tile"><div class="kpi-label">變數欄位總數</div><div class="kpi-value">${state.columns.length}</div><div class="kpi-sub">連續 ${numCount} / 類別 ${catCount}</div></div>
+        <div class="kpi-tile"><div class="kpi-label">原始缺失格數</div><div class="kpi-value">${rep?.rawMissingCells ?? 0}</div><div class="kpi-sub">${rep?.colsWithPartialMissing?.length || 0} 欄含部分缺失${rep?.allEmptyCols?.length ? ` · ${rep.allEmptyCols.length} 欄全空` : ''}</div></div>
+      `;
+    }
+
+    if (hintEl) {
+      hintEl.style.display = 'block';
+      if (dropped > 0) {
+        const tCols = (rep?.targetCols || []).slice(0, 4).map(esc).join('、') + ((rep?.targetCols?.length || 0) > 4 ? '…' : '');
+        hintEl.innerHTML = `
+          <div style="font-weight:700; color:var(--lp-espresso); margin-bottom:4px;">✓ 已自動清理缺失值並計算有效總筆數：<strong>${validN}</strong> 筆（原始 ${rawN} 筆，剔除 ${dropped} 筆）</div>
+          <div>系統已針對關鍵欄位（${tCols || '非全空欄位'}）剔除 ${dropped} 筆含缺失個案。下一步請前往「<strong>02 缺失值清理</strong>」查看被剔除明細、指定其他清理欄位或改用中位數／平均數插補。</div>`;
+      } else if ((rep?.rawMissingCells || 0) > 0) {
+        hintEl.innerHTML = `
+          <div style="font-weight:700; color:var(--lp-espresso); margin-bottom:4px;">✓ 資料已載入：有效總筆數 <strong>${validN}</strong> 筆（核心分析欄位均完整無缺失）</div>
+          <div>附屬欄位另有 ${rep.remainingMissingCells} 格缺失值；您可前往「<strong>02 缺失值清理</strong>」指定欄位刪除或插補，或直接進入統計分析與繪圖。</div>`;
+      } else {
+        hintEl.innerHTML = `
+          <div style="font-weight:700; color:var(--lp-sage); margin-bottom:4px;">✓ 資料集完整無缺失：有效總筆數 <strong>${validN}</strong> 筆 × ${state.columns.length} 欄</div>
+          <div>下一步可前往「<strong>02 缺失值清理</strong>」檢視常態性與離群值，或直接跳往「03 統計分析」／「04 圖表繪製」。</div>`;
+      }
+    }
+
+    if (nextTitleEl) {
+      nextTitleEl.textContent = `已載入「${state.datasetName}」（原始 ${rawN} 筆 → 有效總筆數 ${validN} 筆）`;
+    }
+    if (nextSubEl) {
+      nextSubEl.textContent = dropped > 0
+        ? `已自動剔除 ${dropped} 筆含缺失列；點擊右側按鈕進入第 2 步可核對被剔除個案或切換插補策略。`
+        : '點擊右側按鈕進入第 2 步確認欄位型別、常態性與離群值診斷。';
+    }
+
+    if (expSumEl) {
+      expSumEl.innerHTML = `目前資料集：<strong>${esc(state.datasetName)}</strong> &nbsp;｜&nbsp; 原始讀取：<strong>${rawN}</strong> 筆 → 清理後有效總筆數：<strong style="color:var(--lp-kummel);">${validN}</strong> 筆 × <strong>${state.columns.length}</strong> 欄（點擊右上按鈕即可直接匯出清理後檔案）。`;
+    }
+
+    const allCols = state.columns.map(c => c.name);
+    const showCols = allCols.slice(0, 12);
+    const extraColCount = Math.max(0, allCols.length - showCols.length);
+    const quickRows = state.rows.slice(0, 10);
+    if (capEl) {
+      capEl.textContent = quickRows.length
+        ? `顯示清理後前 ${quickRows.length} 筆 / 有效總筆數 ${validN} 筆${extraColCount > 0 ? `（預覽前 12 欄，共 ${allCols.length} 欄）` : ''}`
+        : '目前清理後保留 0 筆（請前往第 2 步調整缺失值清理範圍）';
+    }
+    if (tblEl) {
+      if (!quickRows.length) {
+        tblEl.innerHTML = '<div class="empty-data-placeholder">目前整筆刪除後剩餘 0 筆資料列，請前往「02 缺失值清理」改選「指定關鍵欄位」或插補策略。</div>';
+      } else {
+        tblEl.innerHTML = `
+          <table class="lp-table">
+            <thead>
+              <tr>
+                <th class="num-right">#</th>
+                ${showCols.map(c => `<th>${esc(c)}</th>`).join('')}
+                ${extraColCount > 0 ? `<th style="color:var(--lp-taupe);">＋其餘 ${extraColCount} 欄</th>` : ''}
+              </tr>
+            </thead>
+            <tbody>
+              ${quickRows.map(r => `<tr>
+                <td class="num-right" style="color:var(--lp-muted); font-size:0.75rem;">${(r.__rowId ?? 0) + 1}</td>
+                ${showCols.map(c => r[c] === '' ? '<td><span style="color:var(--lp-burgundy); font-style:italic;">NA</span></td>' : `<td>${esc(r[c])}</td>`).join('')}
+                ${extraColCount > 0 ? '<td style="color:var(--lp-muted); font-size:0.75rem;">…（第 2 步完整顯示）</td>' : ''}
+              </tr>`).join('')}
+            </tbody>
+          </table>`;
+      }
+    }
+  }
+
   function renderDataTab() {
     renderUploadedFilesList();
+    renderUploadStep();
     renderMissingColScopeBox();
     renderMissingResultBanner();
 
+    const tabFirst = document.getElementById('previewTabFirst');
+    const tabAff = document.getElementById('previewTabAffected');
+    const tabRem = document.getElementById('previewTabRemoved');
+    const removedList = state.missingReport?.removedRows || [];
+    if (tabRem) tabRem.textContent = `查看被剔除之缺失列 (${removedList.length})`;
+    if (tabFirst) tabFirst.classList.toggle('active', state.previewMode === 'first');
+    if (tabAff) tabAff.classList.toggle('active', state.previewMode === 'affected');
+    if (tabRem) tabRem.classList.toggle('active', state.previewMode === 'removed');
+
     if (!state.rawRows.length) {
       document.getElementById('dataSummaryKpis').innerHTML = `
-        <div class="kpi-tile"><div class="kpi-label">有效總筆數</div><div class="kpi-value">0</div><div class="kpi-sub">尚未載入資料</div></div>
-        <div class="kpi-tile"><div class="kpi-label">連續 / 類別欄位</div><div class="kpi-value">0 / 0</div><div class="kpi-sub">等待上傳檔案</div></div>
-        <div class="kpi-tile"><div class="kpi-label">總缺失格數</div><div class="kpi-value">0</div><div class="kpi-sub">—</div></div>
-        <div class="kpi-tile"><div class="kpi-label">離群值偵測 (1.5×IQR)</div><div class="kpi-value">0</div><div class="kpi-sub">—</div></div>
+        <div class="kpi-tile"><div class="kpi-label">原始上傳筆數</div><div class="kpi-value">0</div><div class="kpi-sub">尚未載入資料</div></div>
+        <div class="kpi-tile"><div class="kpi-label">清理後有效總筆數</div><div class="kpi-value" style="color:var(--lp-kummel);">0</div><div class="kpi-sub">等待上傳檔案</div></div>
+        <div class="kpi-tile"><div class="kpi-label">連續 / 類別欄位</div><div class="kpi-value">0 / 0</div><div class="kpi-sub">自動辨識＋可微調</div></div>
+        <div class="kpi-tile"><div class="kpi-label">剩餘缺失格 / 離群值</div><div class="kpi-value">0 / 0</div><div class="kpi-sub">—</div></div>
       `;
       renderDataPrepControls();
       const resetBtn = document.getElementById('btnResetColMeta');
       if (resetBtn) resetBtn.style.display = 'none';
-      document.getElementById('columnProfileTable').innerHTML = '<div class="empty-data-placeholder">目前尚未上傳資料檔案。請從上方選擇 Excel / CSV 檔案、貼上表格，或點擊載入內建臨床範例資料。</div>';
+      document.getElementById('columnProfileTable').innerHTML = '<div class="empty-data-placeholder">目前尚未上傳資料檔案。請先於「01 資料上傳」選擇 Excel (.xlsx / .xls) 或 CSV 檔案，或直接貼上表格資料。</div>';
       document.getElementById('previewCaption').textContent = '尚未載入資料';
       document.getElementById('rawPreviewTable').innerHTML = '<div class="empty-data-placeholder">尚無資料可預覽。</div>';
       return;
@@ -1741,24 +1959,25 @@ const App = (() => {
     const catCount = state.columns.filter(c => c.type !== 'numeric').length;
     const totalMissing = state.columns.reduce((acc, c) => acc + c.missing, 0);
     const totalOutliers = state.columns.reduce((acc, c) => acc + (c.outlierInfo ? c.outlierInfo.count : 0), 0);
+    const rawN = state.rawRows.length;
     const validN = state.rows.length;
 
-    let validSub = '目前保留完整觀測列';
+    let validSub = '完整保留無缺失刪減';
     if (state.missingStrategy === 'drop_all' && state.missingReport?.droppedRows > 0) {
-      validSub = `原 ${state.rawRows.length} 筆（已刪除 ${state.missingReport.droppedRows} 筆缺失列）`;
+      validSub = `已剔除 ${state.missingReport.droppedRows} 筆缺失列${validN !== state.missingReport.afterRowCount ? `（另篩選 ${state.missingReport.afterRowCount - validN} 筆）` : ''}`;
     } else if (state.missingReport?.imputedCount > 0) {
-      validSub = `原 ${state.rawRows.length} 筆（已插補 ${state.missingReport.imputedCount} 格）`;
-    } else if (validN !== state.rawRows.length) {
-      validSub = `原 ${state.rawRows.length} 筆（已篩選/排除極端值）`;
+      validSub = `已插補 ${state.missingReport.imputedCount} 格缺失值`;
+    } else if (validN !== rawN) {
+      validSub = `已由條件篩選 / 排除極端值調整（原 ${rawN} 筆）`;
     } else if (state.missingReport?.colsWithPartialMissing?.length > 0) {
-      validSub = `${state.missingReport.colsWithPartialMissing.length} 欄含缺失（未刪除）`;
+      validSub = `${state.missingReport.colsWithPartialMissing.length} 個附屬欄位含部分缺失`;
     }
 
     document.getElementById('dataSummaryKpis').innerHTML = `
-      <div class="kpi-tile"><div class="kpi-label">有效總筆數</div><div class="kpi-value">${validN}</div><div class="kpi-sub">${validSub}</div></div>
-      <div class="kpi-tile"><div class="kpi-label">連續 / 類別欄位</div><div class="kpi-value">${numCount} / ${catCount}</div><div class="kpi-sub">自動辨識＋可微調</div></div>
-      <div class="kpi-tile"><div class="kpi-label">總缺失格數</div><div class="kpi-value">${totalMissing}</div><div class="kpi-sub">${state.missingReport?.imputedCount ? `已插補 ${state.missingReport.imputedCount} 格` : '可於上方切換策略'}</div></div>
-      <div class="kpi-tile"><div class="kpi-label">離群值偵測 (1.5×IQR)</div><div class="kpi-value" style="${totalOutliers > 0 ? 'color:var(--lp-burgundy);' : ''}">${totalOutliers}</div><div class="kpi-sub">${state.outlierExcludedCols.size > 0 ? `已排除 ${state.outlierExcludedCols.size} 欄極端值` : '可於下表一鍵排除'}</div></div>
+      <div class="kpi-tile"><div class="kpi-label">原始上傳筆數</div><div class="kpi-value">${rawN}</div><div class="kpi-sub">原始檔案讀取總列數</div></div>
+      <div class="kpi-tile"><div class="kpi-label">清理後有效總筆數</div><div class="kpi-value" style="color:var(--lp-kummel);">${validN}</div><div class="kpi-sub">${esc(validSub)}</div></div>
+      <div class="kpi-tile"><div class="kpi-label">連續 / 類別欄位</div><div class="kpi-value">${numCount} / ${catCount}</div><div class="kpi-sub">共 ${state.columns.length} 欄 · 可手動切換</div></div>
+      <div class="kpi-tile"><div class="kpi-label">剩餘缺失格 / 離群值</div><div class="kpi-value" style="${totalOutliers > 0 ? 'color:var(--lp-burgundy);' : ''}">${totalMissing} / ${totalOutliers}</div><div class="kpi-sub">${state.outlierExcludedCols.size > 0 ? `已排除 ${state.outlierExcludedCols.size} 欄極端值` : '可於下表一鍵排除極端值'}</div></div>
     `;
 
     renderDataPrepControls();
@@ -1773,7 +1992,7 @@ const App = (() => {
       let summary = '';
       let normCell = '—';
       let outlierCell = '<span class="outlier-ok">—</span>';
-      const safeColJs = esc(c.name).replace(/'/g, "\\'");
+      const safeColJs = escJsAttr(c.name);
 
       if (c.desc && c.type === 'numeric') {
         summary = `Mean±SD: <strong>${c.desc.mean.toFixed(2)} ± ${c.desc.sd.toFixed(2)}</strong> &nbsp;|&nbsp; Median(IQR): ${c.desc.median.toFixed(2)} (${c.desc.q1.toFixed(2)}–${c.desc.q3.toFixed(2)}) &nbsp;|&nbsp; [${c.desc.min.toFixed(2)}, ${c.desc.max.toFixed(2)}]`;
@@ -1837,30 +2056,54 @@ const App = (() => {
       </table>
     `;
 
-    // Preview table toggle buttons
-    const tabFirst = document.getElementById('previewTabFirst');
-    const tabAff = document.getElementById('previewTabAffected');
-    if (tabFirst) tabFirst.classList.toggle('active', state.previewMode === 'first');
-    if (tabAff) tabAff.classList.toggle('active', state.previewMode === 'affected');
-
     const cols = state.columns.map(c => c.name);
     const rep = state.missingReport;
     const imputedSet = rep?.imputedCells || new Set();
     const origMissSet = rep?.originallyMissingRows || new Set();
+
+    if (state.previewMode === 'removed') {
+      const remRows = (rep?.removedRows || []).slice(0, 50);
+      document.getElementById('previewCaption').textContent = remRows.length
+        ? `共剔除 ${rep.removedRows.length} 筆含缺失個案${rep.removedRows.length > 50 ? '（顯示前 50 筆）' : ''}`
+        : '目前策略下無被剔除之資料列';
+      if (!remRows.length) {
+        document.getElementById('rawPreviewTable').innerHTML = '<div class="empty-data-placeholder">目前沒有被剔除的缺失資料列（若選用插補或保留缺失模式則不會刪列）。</div>';
+        return;
+      }
+      const rawCols = Object.keys(state.rawRows[0] || {});
+      document.getElementById('rawPreviewTable').innerHTML = `
+        <table class="lp-table">
+          <thead>
+            <tr>
+              <th class="num-right">原始列號</th>
+              <th>剔除原因（缺失之關鍵欄位）</th>
+              ${rawCols.map(c => `<th>${esc(c)}</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody>
+            ${remRows.map(r => `<tr>
+              <td class="num-right" style="color:var(--lp-muted); font-size:0.75rem;">#${(r.__rowId ?? 0) + 1}</td>
+              <td><span class="badge badge-nonparam" style="background:rgba(125,50,50,0.12); color:var(--lp-burgundy); border-color:rgba(125,50,50,0.3);">缺：${(r.__missingCols || []).map(esc).join('、')}</span></td>
+              ${rawCols.map(c => r[c] === '' ? '<td><span style="color:var(--lp-burgundy); font-style:italic; font-weight:700;">NA</span></td>' : `<td>${esc(r[c])}</td>`).join('')}
+            </tr>`).join('')}
+          </tbody>
+        </table>`;
+      return;
+    }
 
     let previewRows = [];
     if (state.previewMode === 'affected') {
       previewRows = state.rows.filter(r => origMissSet.has(r.__rowId)).slice(0, 30);
       document.getElementById('previewCaption').textContent = previewRows.length
         ? `顯示 ${previewRows.length} 筆含缺失／已插補個案（綠色標記為插補值）`
-        : '目前保留資料中無原始缺失列（或已由整筆刪除移除）';
+        : '目前保留資料中無原始缺失列（或已由整筆刪除移除，可點「查看被剔除之缺失列」檢視）';
     } else {
       previewRows = state.rows.slice(0, 15);
-      document.getElementById('previewCaption').textContent = `顯示前 ${previewRows.length} 筆 / 共 ${state.rows.length} 筆`;
+      document.getElementById('previewCaption').textContent = `顯示清理後前 ${previewRows.length} 筆 / 有效總筆數 ${state.rows.length} 筆`;
     }
 
     if (!previewRows.length) {
-      document.getElementById('rawPreviewTable').innerHTML = `<div class="empty-data-placeholder">${state.rows.length === 0 ? '目前篩選或整筆刪除後無保留資料列，請調整缺失值處理策略或篩選條件。' : '目前無含缺失或已插補的資料列可顯示。'}</div>`;
+      document.getElementById('rawPreviewTable').innerHTML = `<div class="empty-data-placeholder">${state.rows.length === 0 ? '目前篩選或整筆刪除後無保留資料列，請調整缺失值處理策略或篩選條件。' : '目前保留資料中無含缺失或已插補的資料列可顯示。'}</div>`;
       return;
     }
 
@@ -1882,26 +2125,64 @@ const App = (() => {
     `;
   }
 
+  function getCleanedExportSlug() {
+    const rawName = (state.datasetName || 'biostat_dataset').replace(/\[.*?\]/g, '').replace(/\.[^.]+$/, '').trim();
+    const slug = rawName.replace(/[^\w\u4e00-\u9fa5-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+    return `${slug || 'biostat_dataset'}_cleaned_N${state.rows.length}`;
+  }
+
+  function exportCurrentExcel() {
+    if (!state.rows.length || !state.columns.length) {
+      toast('請先於「01 資料上傳」載入研究資料後，再下載清理後 Excel 檔案');
+      return;
+    }
+    const cols = state.columns.map(c => c.name);
+    const exportRows = state.rows.map(r => {
+      const obj = {};
+      cols.forEach(c => { obj[c] = r[c] ?? ''; });
+      return obj;
+    });
+    if (typeof XLSX !== 'undefined') {
+      const ws = XLSX.utils.json_to_sheet(exportRows, { header: cols });
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Cleaned_Data');
+      const filename = `${getCleanedExportSlug()}.xlsx`;
+      XLSX.writeFile(wb, filename);
+      toast(`✓ 已下載清理後 Excel：${filename}（有效總筆數 ${state.rows.length} 筆）`);
+    } else {
+      exportCurrentCSV();
+    }
+  }
+
   function exportCurrentCSV() {
-    if (!state.rows.length) return;
+    if (!state.rows.length || !state.columns.length) {
+      toast('請先於「01 資料上傳」載入研究資料後，再下載清理後 CSV 檔案');
+      return;
+    }
     const cols = state.columns.map(c => c.name);
     const lines = [cols.join(',')];
     state.rows.forEach(r => {
       lines.push(cols.map(c => {
         const v = String(r[c] ?? '');
-        return (v.includes(',') || v.includes('"')) ? `"${v.replace(/"/g, '""')}"` : v;
+        return (v.includes(',') || v.includes('"') || v.includes('\n')) ? `"${v.replace(/"/g, '""')}"` : v;
       }).join(','));
     });
+    const filename = `${getCleanedExportSlug()}.csv`;
     const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'cleaned_biostat_dataset.csv';
+    a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast(`✓ 已下載清理後 CSV：${filename}（有效總筆數 ${state.rows.length} 筆）`);
   }
 
   function saveProfileToVault() {
+    if (!state.rows.length || !state.columns.length) {
+      toast('請先於「01 資料上傳」載入研究資料後，再將描述統計表存入匯出匣');
+      return;
+    }
     const container = document.getElementById('columnProfileTable');
     const clone = container.cloneNode(true);
     clone.querySelectorAll('select').forEach(sel => {
@@ -1913,10 +2194,10 @@ const App = (() => {
     clone.querySelectorAll('button, .type-manual-tag, .term-help').forEach(el => el.remove());
     pushToVault({
       moduleTitle: '資料集欄位辨識與基線描述統計總表 (Table 1 Profile)',
-      subtitle: `${state.datasetName} (N = ${state.rows.length})`,
-      rationaleHtml: `共分析 ${state.rows.length} 筆樣本、${state.columns.length} 個變數。連續變數呈現 Mean ± SD、Median (IQR) 及 Shapiro-Francia 常態性檢定結果；類別變數呈現各水準人數與百分比。`,
+      subtitle: `${state.datasetName} (有效總筆數 N = ${state.rows.length})`,
+      rationaleHtml: `共分析清理後有效樣本 ${state.rows.length} 筆（原始讀取 ${state.rawRows.length} 筆）、${state.columns.length} 個變數。連續變數呈現 Mean ± SD、Median (IQR) 及 Shapiro-Francia 常態性檢定結果；類別變數呈現各水準人數與百分比。`,
       tablesHtml: clone.innerHTML,
-      interpretation: '已完成全變數型別辨識與常態性篩檢，作為後續有母數或無母數檢定選擇之依據。',
+      interpretation: '已完成缺失值清理、全變數型別辨識與常態性篩檢，作為後續有母數或無母數檢定選擇之依據。',
       chartSvg: ''
     });
   }
@@ -1927,10 +2208,15 @@ const App = (() => {
   }
 
   function buildOptions(colList, preferredNames = []) {
-    let chosen = colList[0] || '';
+    if (!colList.length) return '';
+    const metaMap = new Map(state.columns.map(c => [c.name, c]));
+    const sortedByComplete = [...colList].sort((a, b) => (metaMap.get(a)?.missing ?? 0) - (metaMap.get(b)?.missing ?? 0));
+    let chosen = sortedByComplete[0] || colList[0] || '';
     for (const p of preferredNames) {
-      const hit = colList.find(c => c.toLowerCase().includes(p.toLowerCase()));
-      if (hit) { chosen = hit; break; }
+      const hits = colList.filter(c => c.toLowerCase().includes(p.toLowerCase()));
+      const completeHit = hits.find(c => (metaMap.get(c)?.missingPct ?? 0) < 25);
+      if (completeHit) { chosen = completeHit; break; }
+      if (hits.length) { chosen = hits[0]; break; }
     }
     return colList.map(c => `<option value="${esc(c)}" ${c === chosen ? 'selected' : ''}>${esc(c)}</option>`).join('');
   }
@@ -1963,6 +2249,7 @@ const App = (() => {
 
   function wizardApply(targetTab, targetKey, extra = null) {
     if (targetTab === 'map') {
+      selectStatsCategory('map');
       selectScenario(targetKey);
       if (extra === 'mcnemar') {
         const chk = document.getElementById('mcCatPaired');
@@ -1973,14 +2260,16 @@ const App = (() => {
       toast('✦ 已依引導精靈自動切換至建議檢定並完成運算');
     } else if (targetTab === 'medA') {
       state.medASub = targetKey;
-      switchTab('medA');
+      toggleTestWizard(false);
+      selectStatsCategory('medA');
       document.querySelectorAll('[data-sub]').forEach(b => b.classList.toggle('active', b.dataset.sub === targetKey));
-      toast('✦ 已跳轉至「03 存活迴歸」對應模組');
+      toast('✦ 已切換至「類別 B：存活分析與多變項迴歸」對應模組');
     } else if (targetTab === 'medB') {
       state.medBSub = targetKey;
-      switchTab('medB');
+      toggleTestWizard(false);
+      selectStatsCategory('medB');
       document.querySelectorAll('[data-subB]').forEach(b => b.classList.toggle('active', b.dataset.subb === targetKey));
-      toast('✦ 已跳轉至「04 臨床指標」對應模組');
+      toast('✦ 已切換至「類別 C：臨床流行病學與 ROC」對應模組');
     }
   }
 
@@ -2031,13 +2320,13 @@ const App = (() => {
 
     const step1Corr = (xCol && yCol && xCol !== yCol)
       ? `以目前資料為例：檢驗「${xCol.name}」與「${yCol.name}」之間是否具顯著線性或單調相關`
-      : '目前連續數值欄位不足 2 個，可於 01 頁上傳含多個連續欄位的資料';
+      : '目前連續數值欄位不足 2 個，可於第 1 步（01 資料上傳）載入含多個連續欄位的資料';
 
     const step1Cat = (cat1 && cat2)
       ? `以目前資料為例：分析「${cat1.name} × ${cat2.name}」的類別分佈比例是否相關`
       : (cat1
-        ? `目前僅偵測到 1 個類別欄位「${cat1.name}」；若資料含數字代碼，可回 01 頁手動切換型別`
-        : '目前尚未偵測到類別欄位；若資料含數字代碼（如 1/2/3），可回 01 頁切換為類別');
+        ? `目前僅偵測到 1 個類別欄位「${cat1.name}」；若資料含數字代碼，可回第 2 步（02 缺失值清理）手動切換型別`
+        : '目前尚未偵測到類別欄位；若資料含數字代碼（如 1/2/3），可回第 2 步（02 缺失值清理）切換為類別');
 
     const step1OneSample = yCol
       ? `以目前資料為例：檢驗「${yCol.name}」${refMean !== null ? `（目前平均約 ${refMean}）` : ''}是否顯著偏離特定臨床標準值 μ₀`
@@ -2063,7 +2352,7 @@ const App = (() => {
     if (pair3.length >= 3) multiParts.push(`多時間點：「${pair3.map(c => c.name).join(' → ')}」`);
     const step2Multi = multiParts.length
       ? `依目前資料：${multiParts.join('；')}`
-      : '目前資料未偵測到 3 組以上類別欄（若有數字分組代碼可先於 01 頁切換為多分類別）';
+      : '目前資料未偵測到 3 組以上類別欄（若有數字分組代碼可先於第 2 步切換為多分類別）';
 
     // Step 3 (compare_num: ind vs paired)
     const step3TwoInd = (twoGrp && yCol)
@@ -2320,6 +2609,12 @@ const App = (() => {
   }
 
   function renderMapControls() {
+    const ctrlEl = document.getElementById('mapControls');
+    if (!ctrlEl) return;
+    if (!state.rows.length) {
+      ctrlEl.innerHTML = '<div class="empty-data-placeholder" style="padding:18px 12px;">請先於第 1 步上傳資料檔案，系統將自動載入可用變數選單。</div>';
+      return;
+    }
     const sc = state.activeScenario;
     const strictNum = getColsByFilter(c => c.type === 'numeric');
     const numCols = strictNum.length ? strictNum : getColsByFilter(c => c.isNumeric && c.uniqueCount > 2);
@@ -2449,7 +2744,11 @@ const App = (() => {
   function runMapAnalysis() {
     const sc = state.activeScenario;
     const area = document.getElementById('mapResultArea');
-    if (!state.rows.length) return;
+    if (!area) return;
+    if (!state.rows.length) {
+      area.innerHTML = emptyDatasetPromptHtml('組間比較、相關與列聯表檢定');
+      return;
+    }
 
     try {
       if (sc === 'one_sample') {
@@ -3035,11 +3334,17 @@ const App = (() => {
       }
     } catch (err) {
       area.innerHTML = `<div class="lp-card" style="color:var(--lp-burgundy);">無法執行檢定：${esc(err.message)}</div>`;
-      document.getElementById('chartStudioMount').style.display = 'none';
     }
   }
 
-  /* -------------------- TAB 03: MEDICAL BIOSTAT A -------------------- */
+  function isLikelyIdOrMetaCol(colObj) {
+    if (/^(patient|subject|case|sample|study|other.*patient)?[_\s-]?(id|uuid|barcode|code)$/i.test(colObj.name.trim())) return true;
+    if (/(file.?name|pathology.?report|form.?completion.?date)/i.test(colObj.name)) return true;
+    if (colObj.type !== 'numeric' && colObj.uniqueCount > 10) return true;
+    return false;
+  }
+
+  /* -------------------- STEP 03 CATEGORY B: SURVIVAL & REGRESSION -------------------- */
   function selectMedASub(sub) {
     state.medASub = sub;
     document.querySelectorAll('[data-sub]').forEach(b => b.classList.toggle('active', b.dataset.sub === sub));
@@ -3048,6 +3353,12 @@ const App = (() => {
   }
 
   function renderMedAControls() {
+    const ctrlEl = document.getElementById('medAControls');
+    if (!ctrlEl) return;
+    if (!state.rows.length) {
+      ctrlEl.innerHTML = '<div class="empty-data-placeholder" style="padding:18px 12px;">請先於第 1 步上傳資料檔案以啟用存活與多變項迴歸變數選單。</div>';
+      return;
+    }
     const sub = state.medASub;
     const strictNum = getColsByFilter(c => c.type === 'numeric');
     const numCols = strictNum.length ? strictNum : getColsByFilter(c => c.isNumeric);
@@ -3056,30 +3367,42 @@ const App = (() => {
     const catCols = nonNumCat.length ? nonNumCat : getColsByFilter(c => c.uniqueCount >= 2 && c.uniqueCount <= 8);
 
     if (sub === 'km') {
-      document.getElementById('medAControls').innerHTML = `
+      ctrlEl.innerHTML = `
         <div class="form-group"><label class="form-label">存活追蹤時間欄位 (Time ≥ 0)</label>
-          <select id="kmTimeCol" class="form-control" onchange="App.runMedAAnalysis()">${buildOptions(numCols, ['OS_Months', 'OS_MONTHS', 'Time', 'Months'])}</select>
+          <select id="kmTimeCol" class="form-control" onchange="App.runMedAAnalysis()">${buildOptions(numCols, ['Overall Survival (Months)', 'OS_Months', 'OS_MONTHS', 'Progress Free Survival (Months)', 'Survival', 'Time', 'Months'])}</select>
         </div>
         <div class="form-group"><label class="form-label">事件狀態欄位 (1=事件/死亡, 0=設限)</label>
-          <select id="kmEventCol" class="form-control" onchange="App.runMedAAnalysis()">${buildOptions(allCols, ['OS_Event', 'OS_STATUS', 'Event', 'Status', 'Disease_Progression'])}</select>
+          <select id="kmEventCol" class="form-control" onchange="App.runMedAAnalysis()">${buildOptions(allCols, ['Overall Survival Status', 'OS status', 'OS_Event', 'OS_STATUS', 'Progression Free Status', 'PFS status', 'Status', 'Event'])}</select>
         </div>
         <div class="form-group"><label class="form-label">分組比較欄位 (選填)</label>
           <select id="kmGroupCol" class="form-control" onchange="App.runMedAAnalysis()">
-            ${buildOptions(catCols, ['ALK_Expression_Group', 'Treatment_Arm', 'Tumor_Stage'])}
-            <option value="__ALL__">不分組（全體單一存活曲線）</option>
+            ${buildOptions(catCols, ['ALK_Expression_Group', 'Treatment_Arm', 'Sex', 'Neoplasm Histologic Grade', 'Tumor_Stage'])}
+            <option value="__ALL__" ${!catCols.length ? 'selected' : ''}>不分組（全體單一存活曲線）</option>
           </select>
         </div>
         <button class="btn-lp btn-lp-primary" style="width:100%;" onclick="App.runMedAAnalysis()">計算 Kaplan-Meier 與繪圖</button>
       `;
     } else if (sub === 'cox') {
-      const candCols = state.columns.filter(c => c.uniqueCount >= 2 && c.uniqueCount <= 180 && !c.name.toLowerCase().includes('id') && !c.name.toLowerCase().includes('os_'));
+      const candCols = state.columns.filter(c =>
+        c.uniqueCount >= 2 &&
+        (c.type === 'numeric' || c.uniqueCount <= 10) &&
+        !isLikelyIdOrMetaCol(c) &&
+        !/(^os[_\s](months|event|status)$|overall.?survival)/i.test(c.name.trim())
+      );
+      const defaultUniSet = new Set(
+        [...candCols].sort((a, b) => a.missing - b.missing).slice(0, Math.min(8, candCols.length)).map(c => c.name)
+      );
       if (!state.coxMultiSelected) {
-        state.coxMultiSelected = candCols.slice(0, 4).map(c => c.name);
+        state.coxMultiSelected = [...defaultUniSet].slice(0, 4);
+      } else {
+        state.coxMultiSelected = state.coxMultiSelected.filter(cn => candCols.some(c => c.name === cn));
       }
+      state.coxMultiSelected.forEach(cn => defaultUniSet.add(cn));
+
       const chkList = candCols.map(c => {
-        const isCk = state.coxMultiSelected.includes(c.name);
+        const isUniCk = candCols.length <= 10 ? true : defaultUniSet.has(c.name);
         return `<label class="checkbox-item">
-          <input type="checkbox" class="cox-cand-chk" value="${esc(c.name)}" checked onchange="App.runMedAAnalysis()" />
+          <input type="checkbox" class="cox-cand-chk" value="${esc(c.name)}" ${isUniCk ? 'checked' : ''} onchange="App.runMedAAnalysis()" />
           <span style="flex:1;">${esc(c.name)} <small style="color:var(--lp-muted);">(${c.type === 'numeric' ? '連續' : '類別'})</small></span>
         </label>`;
       }).join('');
@@ -3092,12 +3415,12 @@ const App = (() => {
         </label>`;
       }).join('');
 
-      document.getElementById('medAControls').innerHTML = `
+      ctrlEl.innerHTML = `
         <div class="form-group"><label class="form-label">存活時間欄位</label>
-          <select id="coxTimeCol" class="form-control" onchange="App.runMedAAnalysis()">${buildOptions(numCols, ['OS_Months', 'OS_MONTHS', 'Time'])}</select>
+          <select id="coxTimeCol" class="form-control" onchange="App.runMedAAnalysis()">${buildOptions(numCols, ['Overall Survival (Months)', 'OS_Months', 'OS_MONTHS', 'Progress Free Survival (Months)', 'Survival', 'Time', 'Months'])}</select>
         </div>
         <div class="form-group"><label class="form-label">事件狀態欄位 (1=事件, 0=設限)</label>
-          <select id="coxEventCol" class="form-control" onchange="App.runMedAAnalysis()">${buildOptions(allCols, ['OS_Event', 'OS_STATUS', 'Event'])}</select>
+          <select id="coxEventCol" class="form-control" onchange="App.runMedAAnalysis()">${buildOptions(allCols, ['Overall Survival Status', 'OS status', 'OS_Event', 'OS_STATUS', 'Progression Free Status', 'Status', 'Event'])}</select>
         </div>
         <div class="form-group"><label class="form-label">1. 單變項候選因子 (Crude HR)</label>
           <div class="checkbox-list">${chkList}</div>
@@ -3116,12 +3439,12 @@ const App = (() => {
         </div>
       `;
     } else if (sub === 'multicorr') {
-      const pureNums = getColsByFilter(c => c.type === 'numeric' || (c.isNumeric && c.uniqueCount === 2));
-      const yDefault = pureNums.find(c => c.includes('Week12') || c.includes('Biomarker') || c.includes('CRP')) || pureNums[0];
+      const pureNums = getColsByFilter(c => (c.type === 'numeric' || (c.isNumeric && c.uniqueCount === 2)) && !isLikelyIdOrMetaCol(c));
+      const yDefault = pureNums.find(c => /rna|week12|biomarker|crp/i.test(c)) || pureNums[0] || '';
       const otherNums = pureNums.filter(c => c !== yDefault);
       if (!state.regMultiSelected) state.regMultiSelected = otherNums.slice(0, 4);
 
-      document.getElementById('medAControls').innerHTML = `
+      ctrlEl.innerHTML = `
         <div class="form-group"><label class="form-label">主要結果連續變數 (Outcome Y)</label>
           <select id="regYCol" class="form-control" onchange="App.onRegYChange()">${pureNums.map(c => `<option value="${esc(c)}" ${c === yDefault ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
         </div>
@@ -3153,25 +3476,33 @@ const App = (() => {
 
       const outMeta = state.columns.find(c => c.name === defaultOut);
       const levels = outMeta ? [...outMeta.levels].sort() : ['0', '1'];
-      const preferredPos = levels.find(l => /^(1|yes|true|positive|deceased|dead|stage iii|high)/i.test(String(l))) || levels[levels.length - 1] || '1';
+      const preferredPos = levels.find(l => /^(1|1:|yes|true|positive|deceased|dead|with tumor|stage iii|high)/i.test(String(l))) || levels[levels.length - 1] || '1';
       if (!state.logPosVal || !levels.includes(state.logPosVal)) state.logPosVal = preferredPos;
 
       const candCols = state.columns.filter(c =>
         c.name !== defaultOut &&
-        c.uniqueCount >= 2 && c.uniqueCount <= 180 &&
-        !/^(patient|subject|case|sample)?_?id$/i.test(c.name)
+        c.uniqueCount >= 2 &&
+        (c.type === 'numeric' || c.uniqueCount <= 10) &&
+        !isLikelyIdOrMetaCol(c)
+      );
+      const defaultUniSet = new Set(
+        [...candCols].sort((a, b) => a.missing - b.missing).slice(0, Math.min(8, candCols.length)).map(c => c.name)
       );
       if (!state.logMultiSelected) {
-        state.logMultiSelected = candCols.slice(0, 4).map(c => c.name);
+        state.logMultiSelected = [...defaultUniSet].slice(0, 4);
       } else {
         state.logMultiSelected = state.logMultiSelected.filter(c => c !== defaultOut && candCols.some(cc => cc.name === c));
       }
+      state.logMultiSelected.forEach(cn => defaultUniSet.add(cn));
 
-      const candList = candCols.map(c => `
+      const candList = candCols.map(c => {
+        const isUniCk = candCols.length <= 10 ? true : defaultUniSet.has(c.name);
+        return `
         <label class="checkbox-item">
-          <input type="checkbox" class="log-cand-chk" value="${esc(c.name)}" checked onchange="App.runMedAAnalysis()" />
+          <input type="checkbox" class="log-cand-chk" value="${esc(c.name)}" ${isUniCk ? 'checked' : ''} onchange="App.runMedAAnalysis()" />
           <span style="flex:1;">${esc(c.name)} <small style="color:var(--lp-muted);">(${c.type === 'numeric' ? '連續' : '類別'})</small></span>
-        </label>`).join('');
+        </label>`;
+      }).join('');
 
       const multiList = candCols.map(c => `
         <label class="checkbox-item">
@@ -3302,7 +3633,11 @@ const App = (() => {
   function runMedAAnalysis() {
     const sub = state.medASub;
     const area = document.getElementById('medAResultArea');
-    if (!state.rows.length) return;
+    if (!area) return;
+    if (!state.rows.length) {
+      area.innerHTML = emptyDatasetPromptHtml('存活分析與多變項迴歸模型');
+      return;
+    }
 
     try {
       if (sub === 'km') {
@@ -3551,7 +3886,7 @@ const App = (() => {
       else if (sub === 'logistic') {
         const yCol = document.getElementById('logOutCol')?.value;
         const posVal = document.getElementById('logPosVal')?.value;
-        if (!yCol) throw new Error('目前資料集無二元結果欄位可供羅吉斯迴歸分析（可於 01 頁透過切分分組產生二元欄位）。');
+        if (!yCol) throw new Error('目前資料集無二元結果欄位可供羅吉斯迴歸分析（可於第 2 步透過切分分組產生二元欄位）。');
         const candNames = [...document.querySelectorAll('.log-cand-chk:checked')].map(el => el.value);
         const multiNames = [...document.querySelectorAll('.log-multi-chk:checked')].map(el => el.value);
         const colDefs = candNames.map(cn => {
@@ -3642,7 +3977,6 @@ const App = (() => {
       }
     } catch (err) {
       area.innerHTML = `<div class="lp-card" style="color:var(--lp-burgundy);">分析錯誤：${esc(err.message)}</div>`;
-      document.getElementById('chartStudioMount').style.display = 'none';
     }
   }
 
@@ -3655,7 +3989,13 @@ const App = (() => {
   }
 
   function renderMedBControls() {
+    const ctrlEl = document.getElementById('medBControls');
+    if (!ctrlEl) return;
     const sub = state.medBSub;
+    if (sub === 'roc' && !state.rows.length) {
+      ctrlEl.innerHTML = '<div class="empty-data-placeholder" style="padding:18px 12px;">請先於第 1 步上傳研究資料以選擇檢驗指標與診斷結果欄位。</div>';
+      return;
+    }
     const strictNum = getColsByFilter(c => c.type === 'numeric');
     const numCols = strictNum.length ? strictNum : getColsByFilter(c => c.isNumeric && c.uniqueCount > 2);
     const binCols = getColsByFilter(c => (c.type === 'binary' && c.uniqueCount === 2) || (c.type !== 'numeric' && c.uniqueCount === 2));
@@ -3762,6 +4102,15 @@ const App = (() => {
   function runMedBAnalysis() {
     const sub = state.medBSub;
     const area = document.getElementById('medBResultArea');
+    if (!area) return;
+    if (sub === 'roc' && !state.rows.length) {
+      area.innerHTML = emptyDatasetPromptHtml('ROC 曲線與最佳 Youden 切點評估');
+      return;
+    }
+    if (sub === 'risk2x2' && state.riskInputMode === 'dataset' && !state.rows.length) {
+      area.innerHTML = emptyDatasetPromptHtml('資料欄位 2×2 風險分析（或於左側切換為「手動輸入 2×2 四格人數」即可直接計算）');
+      return;
+    }
 
     try {
       if (sub === 'risk2x2') {
@@ -3926,7 +4275,6 @@ const App = (() => {
       }
     } catch (err) {
       area.innerHTML = `<div class="lp-card" style="color:var(--lp-burgundy);">計算錯誤：${esc(err.message)}</div>`;
-      document.getElementById('chartStudioMount').style.display = 'none';
     }
   }
 
@@ -4069,8 +4417,11 @@ const App = (() => {
     if (!silent) toast(`✦ 已套用「${label}」圖表規格（${styleProps.width}×${styleProps.height}）`);
   }
 
-  function mountActiveChart(analysisObj) {
+  function mountActiveChart(analysisObj, opts = {}) {
     state.activeAnalysis = analysisObj;
+    if (!opts.fromGallery) {
+      state.lastStatsAnalysis = analysisObj;
+    }
     const presetKey = state.activeChartPreset || 'loro_piana';
     const { label, ...presetProps } = getChartPresetConfig(presetKey);
     const specDef = analysisObj.chartSpec?.defaults || {};
@@ -4081,14 +4432,703 @@ const App = (() => {
     state.chartCustomCfg = { ...baseCfg, customColors: [] };
 
     syncStudioInputsFromCfg();
-    injectQuickCopyCard(analysisObj);
-    document.getElementById('chartStudioMount').style.display = 'block';
+    const mountEl = document.getElementById('chartStudioMount');
+    if (mountEl) mountEl.style.display = 'block';
     document.getElementById('pythonSeabornBadge').style.display = 'none';
     drawActiveChart();
+
+    if (!opts.fromGallery && state.activeTab === 'stats') {
+      injectQuickCopyCard(analysisObj);
+      injectInlineChartCtaCard(analysisObj);
+    }
+  }
+
+  function openChartStudioFromStats() {
+    state.chartGalleryType = 'from_stats';
+    goToStep('charts');
+  }
+
+  function injectInlineChartCtaCard(analysisObj) {
+    const areaId = getActiveResultAreaId();
+    if (!areaId || !analysisObj?.chartSvg) return;
+    const area = document.getElementById(areaId);
+    if (!area) return;
+
+    const old = area.querySelector('.inline-chart-cta-card');
+    if (old) old.remove();
+
+    const card = document.createElement('div');
+    card.className = 'inline-chart-cta-card no-print';
+    card.innerHTML = `
+      <div class="inline-chart-mini" onclick="App.openChartStudioFromStats()" style="cursor:pointer;" title="點擊前往第 4 步放大編輯圖表">
+        ${analysisObj.chartSvg}
+      </div>
+      <div class="inline-chart-info">
+        <div style="font-size:0.7rem; letter-spacing:0.14em; text-transform:uppercase; color:var(--lp-kummel); font-weight:700;">STEP 03 → STEP 04 · 同步圖表預覽</div>
+        <div style="font-family:var(--font-serif); font-size:1.12rem; font-weight:600; color:var(--lp-ink); margin:3px 0 5px;">${esc(analysisObj.moduleTitle)}</div>
+        <div style="font-size:0.8rem; color:var(--lp-taupe); margin-bottom:10px;">
+          已依上方統計結果自動繪製配對圖表；可前往「第 4 步：04 圖表繪製」一鍵套用 SCI 期刊／PPT 規格、調整字體配色，或自由切換其他 10 種圖表類型。
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.openChartStudioFromStats()">📊 前往第 4 步放大與切換其他圖表 →</button>
+          <button type="button" class="btn-lp btn-sm" onclick="App.downloadActiveChart('png')">📥 下載 300-DPI PNG</button>
+          <button type="button" class="btn-lp btn-sm" onclick="App.saveActiveAnalysisToVault()">✦ 存入第 5 步結果匯出</button>
+        </div>
+      </div>
+    `;
+    area.appendChild(card);
+  }
+
+  /* -------------------- STEP 04: INTUITIVE VISUAL CHART GALLERY -------------------- */
+  function getGalleryColPools() {
+    const strictNum = state.columns.filter(c => c.type === 'numeric' && !isLikelyIdOrMetaCol(c)).map(c => c.name);
+    const fallbackNum = state.columns.filter(c => c.isNumeric).map(c => c.name);
+    const numCols = strictNum.length ? strictNum : fallbackNum;
+
+    const catPrimary = state.columns.filter(c => c.type !== 'numeric' && c.uniqueCount >= 2 && c.uniqueCount <= 12).map(c => c.name);
+    const lowCardNum = state.columns.filter(c => c.type === 'numeric' && c.uniqueCount >= 2 && c.uniqueCount <= 8).map(c => c.name);
+    const grpCols = [...new Set([...catPrimary, ...lowCardNum])];
+
+    const binPrimary = state.columns.filter(c => c.uniqueCount === 2).map(c => c.name);
+    const binCols = binPrimary.length ? binPrimary : grpCols;
+    const allCols = state.columns.map(c => c.name);
+    return { numCols, grpCols, binCols, allCols };
+  }
+
+  function selectChartGalleryType(cgType) {
+    state.chartGalleryType = cgType;
+    document.querySelectorAll('#chartGalleryGrid .chart-type-card').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.cg === cgType);
+    });
+    renderQuickChartVarBar();
+    runQuickGalleryChart();
+  }
+
+  function renderChartsTab() {
+    const hintEl = document.getElementById('activeChartSourceHint');
+    if (!state.rows.length) {
+      document.querySelectorAll('#chartGalleryGrid .chart-type-card').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.cg === state.chartGalleryType);
+      });
+      if (hintEl) hintEl.textContent = '尚未載入有效資料集';
+      const bar = document.getElementById('quickChartVarBar');
+      if (bar) {
+        bar.innerHTML = state.rawRows.length > 0
+          ? `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; font-size:0.84rem; color:var(--lp-burgundy);">
+              <span>目前清理後有效筆數為 0 筆，請先返回第 2 步調整缺失值清理範圍。</span>
+              <button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.goToStep('clean')">← 返回第 2 步：02 缺失值清理</button>
+             </div>`
+          : `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; font-size:0.84rem; color:var(--lp-taupe);">
+              <span>請先上傳 Excel (.xlsx / .xls) 或 CSV 資料檔案，即可點選上方任一圖表類型並挑選 X / Y 欄位即時繪圖。</span>
+              <button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.goToStep('data')">← 前往第 1 步：01 資料上傳</button>
+             </div>`;
+      }
+      if (!state.activeAnalysis?.chartSpec) {
+        renderEmptyChartStage();
+      }
+      return;
+    }
+
+    // If entering Step 04 directly from Step 01/02 without running Step 03 yet, auto-pick an immediate visual chart
+    if (state.chartGalleryType === 'from_stats' && !state.lastStatsAnalysis?.chartSpec) {
+      const { numCols, grpCols } = getGalleryColPools();
+      if (grpCols.length && numCols.length) state.chartGalleryType = 'boxplot';
+      else if (numCols.length >= 2) state.chartGalleryType = 'scatter_reg';
+      else if (grpCols.length >= 2) state.chartGalleryType = 'contingency_bar';
+      else state.chartGalleryType = 'boxplot';
+    }
+
+    document.querySelectorAll('#chartGalleryGrid .chart-type-card').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.cg === state.chartGalleryType);
+    });
+    renderQuickChartVarBar();
+    runQuickGalleryChart();
+  }
+
+  function renderQuickChartVarBar() {
+    const bar = document.getElementById('quickChartVarBar');
+    const hintEl = document.getElementById('activeChartSourceHint');
+    if (!bar) return;
+
+    if (!state.rows.length) return;
+
+    const cg = state.chartGalleryType;
+    const { numCols, grpCols, binCols, allCols } = getGalleryColPools();
+
+    if (cg === 'from_stats') {
+      if (state.lastStatsAnalysis?.chartSpec) {
+        if (hintEl) hintEl.textContent = `目前顯示：第 3 步最新分析圖（有效 N = ${state.rows.length}）`;
+        bar.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div style="font-size:0.84rem; color:var(--lp-ink-secondary);">
+              <strong>目前同步圖表：</strong>${esc(state.lastStatsAnalysis.moduleTitle)} <span style="color:var(--lp-taupe);">（${esc(state.lastStatsAnalysis.subtitle || '')}）</span>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn-lp btn-sm" onclick="App.goToStep('stats')">← 返回第 3 步修改檢定條件</button>
+              <button type="button" class="btn-lp btn-sm btn-lp-primary" onclick="App.selectChartGalleryType('boxplot')">✦ 改為自由選欄位畫盒鬚圖</button>
+            </div>
+          </div>`;
+      } else {
+        bar.innerHTML = `<div style="font-size:0.83rem; color:var(--lp-taupe);">尚未於第 3 步執行統計檢定，請直接點選上方任一圖表卡片開始繪圖，或 <a href="javascript:void(0)" onclick="App.goToStep('stats')" style="color:var(--lp-kummel); font-weight:600;">前往第 3 步執行分析</a>。</div>`;
+      }
+      return;
+    }
+
+    const chartLabels = {
+      boxplot: '盒鬚圖＋個體散點',
+      mean_bar: '平均數 ± 95% CI 長條圖',
+      scatter_reg: '散佈圖＋線性迴歸線',
+      paired_slope: '前後測／重複測量軌跡圖',
+      contingency_bar: '類別比例分組長條圖',
+      km_survival: 'Kaplan-Meier 存活曲線',
+      roc_curve: 'ROC 診斷曲線 (AUC)',
+      corr_heatmap: '相關係數矩陣熱圖',
+      forest_or: '勝算比 OR 森林圖'
+    };
+    if (hintEl) hintEl.textContent = `目前繪製：${chartLabels[cg] || cg}（有效總筆數 N = ${state.rows.length}）`;
+
+    if (cg === 'boxplot' || cg === 'mean_bar') {
+      const grpOpts = grpCols.map((c, idx) => `<option value="${esc(c)}" ${idx === 0 ? 'selected' : ''}>${esc(c)}</option>`).join('') +
+        (cg === 'boxplot' ? `<option value="__SINGLE__" ${!grpCols.length ? 'selected' : ''}>不分組（全體單一樣本分佈）</option>` : '');
+      bar.innerHTML = `
+        <div class="quick-var-grid">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">X 軸分組變數 (Grouping X)</label>
+            <select id="qgGrp" class="form-control" onchange="App.runQuickGalleryChart()">${grpOpts || '<option value="">（無分組欄位）</option>'}</select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">Y 軸連續數值變數 (Numeric Y)</label>
+            <select id="qgNum" class="form-control" onchange="App.runQuickGalleryChart()">${buildOptions(numCols, ['RNA', 'copy number', 'OS_MONTHS', 'Age'])}</select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">圖上統計檢定標註</label>
+            <select id="qgTestMode" class="form-control" onchange="App.runQuickGalleryChart()">
+              <option value="auto">自動依常態性標註 p 值</option>
+              <option value="parametric">有母數 (t 檢定 / ANOVA)</option>
+              <option value="nonparametric">無母數 (Mann-Whitney / Kruskal)</option>
+            </select>
+          </div>
+        </div>`;
+    } else if (cg === 'scatter_reg') {
+      const xDefault = numCols[0] || '';
+      const yDefault = numCols[1] || numCols[0] || '';
+      bar.innerHTML = `
+        <div class="quick-var-grid">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">X 軸連續變數 (Predictor X)</label>
+            <select id="qgX" class="form-control" onchange="App.runQuickGalleryChart()">${numCols.map(c => `<option value="${esc(c)}" ${c === xDefault ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">Y 軸連續變數 (Outcome Y)</label>
+            <select id="qgY" class="form-control" onchange="App.runQuickGalleryChart()">${numCols.map(c => `<option value="${esc(c)}" ${c === yDefault ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">相關係數標註方法</label>
+            <select id="qgCorrMode" class="form-control" onchange="App.runQuickGalleryChart()">
+              <option value="auto">依常態性自動選擇 (Pearson / Spearman)</option>
+              <option value="parametric">Pearson 積差相關 r</option>
+              <option value="nonparametric">Spearman 等級相關 ρ</option>
+            </select>
+          </div>
+        </div>`;
+    } else if (cg === 'paired_slope') {
+      const timeRegex = /(pre|post|base|baseline|week|wk|month|mo|day|t0|t1|t2|t3|前|後|基線)/i;
+      const timeMatches = numCols.filter(c => timeRegex.test(c));
+      const prePick = new Set((timeMatches.length >= 2 ? timeMatches : numCols).slice(0, 3));
+      bar.innerHTML = `
+        <div style="font-size:0.78rem; font-weight:600; color:var(--lp-ink-secondary); margin-bottom:6px;">勾選 2 個以上重複測量／前後測連續數值欄位（依勾選順序連線）：</div>
+        <div class="missing-col-checklist">
+          ${numCols.map(c => `<label class="missing-col-chk-item">
+            <input type="checkbox" class="qg-pair-chk" value="${esc(c)}" ${prePick.has(c) ? 'checked' : ''} onchange="App.runQuickGalleryChart()" />
+            <span class="missing-col-chk-name">${esc(c)}</span>
+          </label>`).join('')}
+        </div>`;
+    } else if (cg === 'contingency_bar') {
+      const c1Def = grpCols[0] || '';
+      const c2Def = grpCols[1] || grpCols[0] || '';
+      bar.innerHTML = `
+        <div class="quick-var-grid">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">X 軸分組類別 (Row Category)</label>
+            <select id="qgCat1" class="form-control" onchange="App.runQuickGalleryChart()">${grpCols.map(c => `<option value="${esc(c)}" ${c === c1Def ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">圖例分組類別 (Outcome / Legend Category)</label>
+            <select id="qgCat2" class="form-control" onchange="App.runQuickGalleryChart()">${grpCols.map(c => `<option value="${esc(c)}" ${c === c2Def ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+          </div>
+        </div>`;
+    } else if (cg === 'km_survival') {
+      bar.innerHTML = `
+        <div class="quick-var-grid">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">追蹤時間欄位 (Time ≥ 0)</label>
+            <select id="qgKmTime" class="form-control" onchange="App.runQuickGalleryChart()">${buildOptions(numCols, ['Overall Survival (Months)', 'OS_MONTHS', 'OS_Months', 'Progress Free Survival (Months)', 'Survival', 'Time', 'Months'])}</select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">事件狀態欄位 (1=事件/DECEASED, 0=設限)</label>
+            <select id="qgKmEvent" class="form-control" onchange="App.runQuickGalleryChart()">${buildOptions(allCols, ['Overall Survival Status', 'OS status', 'OS_STATUS', 'OS_Event', 'Progression Free Status', 'Status', 'Event'])}</select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">分組比較欄位 (選填)</label>
+            <select id="qgKmGrp" class="form-control" onchange="App.runQuickGalleryChart()">
+              ${buildOptions(grpCols, ['Sex', 'Neoplasm Histologic Grade', 'Stage', 'Grade', 'Group', 'Subtype'])}
+              <option value="__ALL__" ${!grpCols.length ? 'selected' : ''}>不分組（全體單一存活曲線）</option>
+            </select>
+          </div>
+        </div>`;
+    } else if (cg === 'roc_curve') {
+      bar.innerHTML = `
+        <div class="quick-var-grid">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">連續預測指標 / 生物標記 (Predictor)</label>
+            <select id="qgRocScore" class="form-control" onchange="App.runQuickGalleryChart()">${buildOptions(numCols, ['RNA', 'copy number', 'Biomarker', 'Score', 'CRP'])}</select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">二元診斷結果欄位 (Binary Outcome)</label>
+            <select id="qgRocOut" class="form-control" onchange="App.runQuickGalleryChart()">${buildOptions(binCols.length ? binCols : allCols, ['Overall Survival Status', 'OS status', 'OS_STATUS', 'OS_Event', 'Event', 'Status', 'Disease'])}</select>
+          </div>
+        </div>`;
+    } else if (cg === 'corr_heatmap') {
+      const preHeat = new Set(numCols.slice(0, Math.min(6, numCols.length)));
+      bar.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:8px;">
+          <span style="font-size:0.78rem; font-weight:600; color:var(--lp-ink-secondary);">勾選要納入相關矩陣熱圖之連續變數（建議 2–8 欄）：</span>
+          <select id="qgHeatMethod" class="form-control" style="max-width:210px; padding:4px 8px; font-size:0.78rem;" onchange="App.runQuickGalleryChart()">
+            <option value="pearson">Pearson 積差相關 (r)</option>
+            <option value="spearman">Spearman 等級相關 (ρ)</option>
+          </select>
+        </div>
+        <div class="missing-col-checklist">
+          ${numCols.map(c => `<label class="missing-col-chk-item">
+            <input type="checkbox" class="qg-heat-chk" value="${esc(c)}" ${preHeat.has(c) ? 'checked' : ''} onchange="App.runQuickGalleryChart()" />
+            <span class="missing-col-chk-name">${esc(c)}</span>
+          </label>`).join('')}
+        </div>`;
+    } else if (cg === 'forest_or') {
+      const outOpts = binCols.length ? binCols : grpCols;
+      const defOut = outOpts.find(c => /status|event|progress|disease|stage/i.test(c)) || outOpts[0] || '';
+      const outMeta = state.columns.find(c => c.name === defOut);
+      const lvls = outMeta ? [...outMeta.levels].sort() : ['0', '1'];
+      const prefPos = lvls.find(l => /^(1|1:|yes|true|positive|deceased|dead|with tumor|high)/i.test(String(l))) || lvls[lvls.length - 1] || '';
+      const cands = state.columns.filter(c =>
+        c.name !== defOut &&
+        c.uniqueCount >= 2 &&
+        (c.type === 'numeric' || c.uniqueCount <= 10) &&
+        !isLikelyIdOrMetaCol(c)
+      );
+      const preFor = new Set([...cands].sort((a, b) => a.missing - b.missing).slice(0, Math.min(4, cands.length)).map(c => c.name));
+      bar.innerHTML = `
+        <div class="quick-var-grid" style="margin-bottom:8px;">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">二元結果欄位 (Binary Outcome Y)</label>
+            <select id="qgForOut" class="form-control" onchange="App.onQuickForestOutcomeChange()">${outOpts.map(c => `<option value="${esc(c)}" ${c === defOut ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">陽性事件水準 (Event = 1)</label>
+            <select id="qgForPos" class="form-control" onchange="App.runQuickGalleryChart()">${lvls.map(lv => `<option value="${esc(lv)}" ${lv === prefPos ? 'selected' : ''}>${esc(lv)}</option>`).join('')}</select>
+          </div>
+        </div>
+        <div style="font-size:0.78rem; font-weight:600; color:var(--lp-ink-secondary); margin-bottom:6px;">勾選納入多變項勝算比 (Adjusted OR) 森林圖之預測因子：</div>
+        <div class="missing-col-checklist" id="qgForPredBox">
+          ${cands.map(c => `<label class="missing-col-chk-item">
+            <input type="checkbox" class="qg-for-chk" value="${esc(c.name)}" ${preFor.has(c.name) ? 'checked' : ''} onchange="App.runQuickGalleryChart()" />
+            <span class="missing-col-chk-name">${esc(c.name)}</span>
+          </label>`).join('')}
+        </div>`;
+    }
+  }
+
+  function onQuickForestOutcomeChange() {
+    const defOut = document.getElementById('qgForOut')?.value || '';
+    const posSel = document.getElementById('qgForPos');
+    const predBox = document.getElementById('qgForPredBox');
+    const outMeta = state.columns.find(c => c.name === defOut);
+    const lvls = outMeta ? [...outMeta.levels].sort() : ['0', '1'];
+    const prefPos = lvls.find(l => /^(1|1:|yes|true|positive|deceased|dead|with tumor|high)/i.test(String(l))) || lvls[lvls.length - 1] || '';
+    if (posSel) {
+      posSel.innerHTML = lvls.map(lv => `<option value="${esc(lv)}" ${lv === prefPos ? 'selected' : ''}>${esc(lv)}</option>`).join('');
+    }
+    if (predBox) {
+      const cands = state.columns.filter(c =>
+        c.name !== defOut &&
+        c.uniqueCount >= 2 &&
+        (c.type === 'numeric' || c.uniqueCount <= 10) &&
+        !isLikelyIdOrMetaCol(c)
+      );
+      const preFor = new Set([...cands].sort((a, b) => a.missing - b.missing).slice(0, Math.min(4, cands.length)).map(c => c.name));
+      predBox.innerHTML = cands.map(c => `<label class="missing-col-chk-item">
+        <input type="checkbox" class="qg-for-chk" value="${esc(c.name)}" ${preFor.has(c.name) ? 'checked' : ''} onchange="App.runQuickGalleryChart()" />
+        <span class="missing-col-chk-name">${esc(c.name)}</span>
+      </label>`).join('');
+    }
+    runQuickGalleryChart();
+  }
+
+  function runQuickGalleryChart() {
+    if (!state.rows.length) return;
+    const cg = state.chartGalleryType;
+
+    try {
+      if (cg === 'from_stats') {
+        if (state.lastStatsAnalysis?.chartSpec) {
+          mountActiveChart(state.lastStatsAnalysis, { fromGallery: true });
+        } else {
+          renderEmptyChartStage('尚未於第 3 步執行統計分析，請點選上方任一圖表類型開始繪製。');
+        }
+        return;
+      }
+
+      if (cg === 'boxplot' || cg === 'mean_bar') {
+        const gCol = document.getElementById('qgGrp')?.value;
+        const yCol = document.getElementById('qgNum')?.value;
+        const tMode = document.getElementById('qgTestMode')?.value || 'auto';
+        if (!yCol) throw new Error('目前資料集無連續數值欄位可供繪製此圖表。');
+
+        if (!gCol || gCol === '__SINGLE__') {
+          const vals = StatsEngine.cleanNums(state.rows.map(r => r[yCol]));
+          if (vals.length < 3) throw new Error(`「${yCol}」有效數值不足 3 筆。`);
+          const d = StatsEngine.describeNumeric(vals);
+          const tbl = `<table class="lp-table"><thead><tr><th>變數</th><th class="num-right">有效 N</th><th class="num-right">Mean ± SD</th><th class="num-right">Median (IQR)</th></tr></thead><tbody><tr><td><strong>${esc(yCol)}</strong></td><td class="num-right">${d.n}</td><td class="num-right">${d.mean.toFixed(2)} ± ${d.sd.toFixed(2)}</td><td class="num-right">${d.median.toFixed(2)} (${d.q1.toFixed(2)}–${d.q3.toFixed(2)})</td></tr></tbody></table>`;
+          mountActiveChart({
+            moduleTitle: `單一樣本分佈盒鬚圖：${yCol}`,
+            subtitle: `${state.datasetName} (n = ${d.n})`,
+            rationaleHtml: '',
+            tablesHtml: tbl,
+            interpretation: `${yCol}（有效樣本 n = ${d.n}）平均值為 ${d.mean.toFixed(2)} ± ${d.sd.toFixed(2)}，中位數為 ${d.median.toFixed(2)}（IQR: ${d.q1.toFixed(2)}–${d.q3.toFixed(2)}）。`,
+            chartSpec: {
+              type: 'boxplot',
+              groups: [{ label: yCol, values: vals, n: d.n, mean: d.mean, sd: d.sd, ciLow: d.ciLow, ciHigh: d.ciHigh }],
+              statsLines: [`n = ${d.n} | Mean ± SD = ${d.mean.toFixed(2)} ± ${d.sd.toFixed(2)}`, `Median (IQR) = ${d.median.toFixed(2)} (${d.q1.toFixed(2)}–${d.q3.toFixed(2)})`],
+              defaults: { title: `Distribution of ${yCol}`, xLabel: 'Cohort', yLabel: yCol }
+            }
+          }, { fromGallery: true });
+          return;
+        }
+
+        const rawLevels = [...new Set(state.rows.map(r => r[gCol]).filter(v => v !== '' && v !== null && v !== undefined).map(String))].sort().slice(0, 12);
+        const validGroups = rawLevels
+          .map(lv => ({ label: lv, values: StatsEngine.cleanNums(state.rows.filter(r => String(r[gCol]) === lv).map(r => r[yCol])) }))
+          .filter(g => g.values.length >= 2);
+
+        if (validGroups.length < 2) {
+          throw new Error(`分組欄位「${gCol}」至少需有 2 個組別各含 2 筆以上有效「${yCol}」數值。`);
+        }
+
+        if (validGroups.length === 2) {
+          const res = StatsEngine.twoIndependentTests(validGroups[0].values, validGroups[1].values, validGroups[0].label, validGroups[1].label);
+          const fam = tMode === 'auto' ? res.recommended : tMode;
+          const activeT = res.equalVar ? res.student : res.welch;
+          const statLine = fam === 'parametric'
+            ? `${res.equalVar ? 'Student' : 'Welch'} t = ${activeT.t.toFixed(3)}, p = ${StatsEngine.fmtPPlain(activeT.p)} (d = ${activeT.cohenD.toFixed(2)})`
+            : `Mann-Whitney U = ${res.mannWhitney.U.toFixed(1)}, p = ${StatsEngine.fmtPPlain(res.mannWhitney.p)}`;
+          const tbl = `<table class="lp-table"><thead><tr><th>組別 (${esc(gCol)})</th><th class="num-right">N</th><th class="num-right">Mean ± SD</th><th class="num-right">Median (IQR)</th></tr></thead><tbody>${res.groups.map(g => `<tr><td><strong>${esc(g.label)}</strong></td><td class="num-right">${g.n}</td><td class="num-right">${g.mean.toFixed(2)} ± ${g.sd.toFixed(2)}</td><td class="num-right">${g.median.toFixed(2)} (${g.q1.toFixed(2)}–${g.q3.toFixed(2)})</td></tr>`).join('')}</tbody></table>`;
+          mountActiveChart({
+            moduleTitle: `${cg === 'boxplot' ? '盒鬚圖' : '平均數長條圖'}：${yCol} by ${gCol}`,
+            subtitle: `${res.groups[0].label} (n=${res.groups[0].n}) vs ${res.groups[1].label} (n=${res.groups[1].n})`,
+            rationaleHtml: '',
+            tablesHtml: tbl,
+            interpretation: `比較 ${gCol} 兩組之 ${yCol}：${statLine}。`,
+            chartSpec: {
+              type: cg,
+              groups: res.groups,
+              statsLines: [statLine],
+              defaults: { title: `${yCol} by ${gCol}`, xLabel: gCol, yLabel: yCol }
+            }
+          }, { fromGallery: true });
+        } else {
+          const res = StatsEngine.multiIndependentTests(validGroups);
+          const fam = tMode === 'auto' ? res.recommended : tMode;
+          const statLine = fam === 'parametric'
+            ? `${res.equalVar ? 'ANOVA' : 'Welch ANOVA'} F = ${(res.equalVar ? res.anova.F : res.welch.F).toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.equalVar ? res.anova.p : res.welch.p)}`
+            : `Kruskal-Wallis H = ${res.kruskal.H.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.kruskal.p)}`;
+          const tbl = `<table class="lp-table"><thead><tr><th>組別 (${esc(gCol)})</th><th class="num-right">N</th><th class="num-right">Mean ± SD</th><th class="num-right">Median (IQR)</th></tr></thead><tbody>${res.groups.map(g => `<tr><td><strong>${esc(g.label)}</strong></td><td class="num-right">${g.n}</td><td class="num-right">${g.mean.toFixed(2)} ± ${g.sd.toFixed(2)}</td><td class="num-right">${g.median.toFixed(2)} (${g.q1.toFixed(2)}–${g.q3.toFixed(2)})</td></tr>`).join('')}</tbody></table>`;
+          mountActiveChart({
+            moduleTitle: `${cg === 'boxplot' ? '多組盒鬚圖' : '多組平均數長條圖'}：${yCol} across ${gCol}`,
+            subtitle: `共 ${res.groups.length} 組 (總 N = ${res.anova.N})`,
+            rationaleHtml: '',
+            tablesHtml: tbl,
+            interpretation: `跨 ${res.groups.length} 組 ${gCol} 比較 ${yCol}：${statLine}。`,
+            chartSpec: {
+              type: cg,
+              groups: res.groups,
+              statsLines: [statLine],
+              defaults: { title: `${yCol} Across ${gCol} Groups`, xLabel: gCol, yLabel: yCol }
+            }
+          }, { fromGallery: true });
+        }
+        return;
+      }
+
+      if (cg === 'scatter_reg') {
+        const xCol = document.getElementById('qgX')?.value;
+        const yCol = document.getElementById('qgY')?.value;
+        const cMode = document.getElementById('qgCorrMode')?.value || 'auto';
+        if (!xCol || !yCol) throw new Error('資料集需包含連續數值欄位以繪製散佈迴歸圖。');
+        const res = StatsEngine.correlationPairTest(state.rows.map(r => r[xCol]), state.rows.map(r => r[yCol]), xCol, yCol);
+        const fam = cMode === 'auto' ? res.recommended : cMode;
+        const statLine = fam === 'parametric'
+          ? `Pearson r = ${res.pearson.r.toFixed(3)} (95% CI: ${res.pearson.ciLow.toFixed(2)}–${res.pearson.ciHigh.toFixed(2)}), p = ${StatsEngine.fmtPPlain(res.pearson.p)}`
+          : `Spearman ρ = ${res.spearman.rho.toFixed(3)} (95% CI: ${res.spearman.ciLow.toFixed(2)}–${res.spearman.ciHigh.toFixed(2)}), p = ${StatsEngine.fmtPPlain(res.spearman.p)}`;
+        const tbl = `<table class="lp-table"><thead><tr><th>配對變數</th><th class="num-right">N</th><th class="num-right">Pearson r (p)</th><th class="num-right">Spearman ρ (p)</th><th>迴歸方程式</th></tr></thead><tbody><tr><td><strong>${esc(xCol)} × ${esc(yCol)}</strong></td><td class="num-right">${res.n}</td><td class="num-right">${res.pearson.r.toFixed(3)} (${StatsEngine.fmtPPlain(res.pearson.p)})</td><td class="num-right">${res.spearman.rho.toFixed(3)} (${StatsEngine.fmtPPlain(res.spearman.p)})</td><td>Y = ${res.pearson.intercept.toFixed(2)} + ${res.pearson.slope.toFixed(3)}·X (R²=${res.pearson.r2.toFixed(3)})</td></tr></tbody></table>`;
+        mountActiveChart({
+          moduleTitle: `散佈圖與線性迴歸：${yCol} vs ${xCol}`,
+          subtitle: `${state.datasetName} (N = ${res.n})`,
+          rationaleHtml: '',
+          tablesHtml: tbl,
+          interpretation: `${xCol} 與 ${yCol} 相關與線性迴歸分析（N = ${res.n}）：${statLine}。`,
+          chartSpec: {
+            type: 'scatter_reg',
+            pairs: res.pairs,
+            reg: res.pearson,
+            statsLines: [statLine, `OLS: Y = ${res.pearson.intercept.toFixed(2)} + ${res.pearson.slope.toFixed(3)}X (R²=${res.pearson.r2.toFixed(3)})`],
+            defaults: { title: `Scatter & Regression: ${yCol} vs. ${xCol}`, xLabel: xCol, yLabel: yCol }
+          }
+        }, { fromGallery: true });
+        return;
+      }
+
+      if (cg === 'paired_slope') {
+        const cols = [...document.querySelectorAll('.qg-pair-chk:checked')].map(el => el.value);
+        if (cols.length < 2) {
+          renderEmptyChartStage('請於上方至少勾選 2 個前後測或重複測量連續數值欄位。');
+          return;
+        }
+        if (cols.length === 2) {
+          const [c1, c2] = cols;
+          const pairs = state.rows
+            .map(r => [parseNumericValue(r[c1]), parseNumericValue(r[c2])])
+            .filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+          const res = StatsEngine.pairedTwoTests(pairs, c1, c2);
+          const statLine = res.recommended === 'parametric'
+            ? `Paired t = ${res.parametric.t.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.parametric.p)} (Δ = ${res.parametric.meanDiff.toFixed(2)})`
+            : `Wilcoxon W = ${res.nonparametric.W.toFixed(1)}, p = ${StatsEngine.fmtPPlain(res.nonparametric.p)}`;
+          const tbl = `<table class="lp-table"><thead><tr><th>時間點</th><th class="num-right">N</th><th class="num-right">Mean ± SD</th><th class="num-right">Median (IQR)</th></tr></thead><tbody><tr><td>${esc(c1)}</td><td class="num-right">${res.n}</td><td class="num-right">${res.g1.mean.toFixed(2)} ± ${res.g1.sd.toFixed(2)}</td><td class="num-right">${res.g1.median.toFixed(2)} (${res.g1.q1.toFixed(2)}–${res.g1.q3.toFixed(2)})</td></tr><tr><td>${esc(c2)}</td><td class="num-right">${res.n}</td><td class="num-right">${res.g2.mean.toFixed(2)} ± ${res.g2.sd.toFixed(2)}</td><td class="num-right">${res.g2.median.toFixed(2)} (${res.g2.q1.toFixed(2)}–${res.g2.q3.toFixed(2)})</td></tr></tbody></table>`;
+          mountActiveChart({
+            moduleTitle: `前後測配對軌跡圖：${c1} → ${c2}`,
+            subtitle: `${state.datasetName} (N = ${res.n} pairs)`,
+            rationaleHtml: '',
+            tablesHtml: tbl,
+            interpretation: `配對軌跡比較 ${c1} 與 ${c2}（N = ${res.n} 對）：${statLine}。`,
+            chartSpec: {
+              type: 'paired_slope',
+              groups: [res.g1, res.g2],
+              rows: res.pairs,
+              statsLines: [statLine],
+              defaults: { title: `Paired Trajectory: ${c1} to ${c2}`, xLabel: 'Timepoint', yLabel: 'Value' }
+            }
+          }, { fromGallery: true });
+        } else {
+          const matrix = state.rows
+            .map(r => cols.map(c => parseNumericValue(r[c])))
+            .filter(arr => arr.every(Number.isFinite));
+          const res = StatsEngine.repeatedMeasuresTests(matrix, cols);
+          const statLine = res.recommended === 'parametric'
+            ? `RM-ANOVA F(${res.rmAnova.df1}, ${res.rmAnova.df2}) = ${res.rmAnova.F.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.rmAnova.p)}`
+            : `Friedman χ² = ${res.friedman.Q.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.friedman.p)}`;
+          const tbl = `<table class="lp-table"><thead><tr><th>時間點</th><th class="num-right">N</th><th class="num-right">Mean ± SD</th><th class="num-right">Median (IQR)</th></tr></thead><tbody>${res.groups.map(g => `<tr><td>${esc(g.label)}</td><td class="num-right">${g.n}</td><td class="num-right">${g.mean.toFixed(2)} ± ${g.sd.toFixed(2)}</td><td class="num-right">${g.median.toFixed(2)} (${g.q1.toFixed(2)}–${g.q3.toFixed(2)})</td></tr>`).join('')}</tbody></table>`;
+          mountActiveChart({
+            moduleTitle: `重複測量縱貫軌跡圖：${cols.join(' → ')}`,
+            subtitle: `${state.datasetName} (N = ${res.n})`,
+            rationaleHtml: '',
+            tablesHtml: tbl,
+            interpretation: `跨 ${cols.length} 個時間點重複測量分析（N = ${res.n}）：${statLine}。`,
+            chartSpec: {
+              type: 'paired_slope',
+              groups: res.groups,
+              rows: res.rows,
+              statsLines: [statLine],
+              defaults: { title: `Longitudinal Trajectory (${cols.length} Timepoints)`, xLabel: 'Timepoint', yLabel: 'Value' }
+            }
+          }, { fromGallery: true });
+        }
+        return;
+      }
+
+      if (cg === 'contingency_bar') {
+        const c1 = document.getElementById('qgCat1')?.value;
+        const c2 = document.getElementById('qgCat2')?.value;
+        if (!c1 || !c2) throw new Error('請選擇兩個類別或分組欄位（若有數字編碼可於第 2 步切換為類別型別）。');
+        const res = StatsEngine.contingencyTests(state.rows.map(r => r[c1]), state.rows.map(r => r[c2]), false);
+        const statLine = (res.recommended === 'nonparametric' && res.fisherP !== null)
+          ? `Fisher's Exact p = ${StatsEngine.fmtPPlain(res.fisherP)}`
+          : `Pearson χ²(${res.chiSquare.df}) = ${res.chiSquare.chi2.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.chiSquare.p)}`;
+        const crossRows = res.rows.map((rName, i) => `<tr><td><strong>${esc(rName)}</strong></td>${res.cols.map((_, j) => `<td class="num-right">${res.matrix[i][j]} (${((100 * res.matrix[i][j]) / Math.max(1, res.rowSums[i])).toFixed(1)}%)</td>`).join('')}<td class="num-right"><strong>${res.rowSums[i]}</strong></td></tr>`).join('');
+        const tbl = `<table class="lp-table"><thead><tr><th>${esc(c1)} \\ ${esc(c2)}</th>${res.cols.map(cn => `<th class="num-right">${esc(cn)}</th>`).join('')}<th class="num-right">合計</th></tr></thead><tbody>${crossRows}</tbody></table>`;
+        mountActiveChart({
+          moduleTitle: `類別比例分組長條圖：${c1} × ${c2}`,
+          subtitle: `${state.datasetName} (N = ${res.N})`,
+          rationaleHtml: '',
+          tablesHtml: tbl,
+          interpretation: `${c1} × ${c2} 類別比例分析（N = ${res.N}）：${statLine}，Cramér's V = ${res.chiSquare.cramersV.toFixed(3)}。`,
+          chartSpec: {
+            type: 'contingency_bar',
+            rows: res.rows, cols: res.cols, matrix: res.matrix, rowSums: res.rowSums,
+            statsLines: [statLine, `Cramér's V = ${res.chiSquare.cramersV.toFixed(3)}`],
+            defaults: { title: `Proportion of ${c2} by ${c1}`, xLabel: c1, yLabel: 'Row Percentage (%)', legendTitle: c2 }
+          }
+        }, { fromGallery: true });
+        return;
+      }
+
+      if (cg === 'km_survival') {
+        const tCol = document.getElementById('qgKmTime')?.value;
+        const eCol = document.getElementById('qgKmEvent')?.value;
+        const gCol = document.getElementById('qgKmGrp')?.value || '__ALL__';
+        if (!tCol || !eCol) throw new Error('請選擇存活時間與事件狀態欄位。');
+        const groupsRaw = gCol === '__ALL__' ? null : state.rows.map(r => r[gCol]);
+        const res = StatsEngine.kaplanMeierAnalysis(state.rows.map(r => r[tCol]), state.rows.map(r => r[eCol]), groupsRaw);
+        const statsLines = res.logRank
+          ? [`Log-Rank: χ² = ${res.logRank.chi2.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.logRank.p)}`]
+          : [`Total N = ${res.nTotal}`];
+        const tbl = `<table class="lp-table"><thead><tr><th>組別</th><th class="num-right">N</th><th class="num-right">事件數</th><th class="num-right">中位存活時間</th></tr></thead><tbody>${res.curves.map(c => `<tr><td><strong>${esc(c.group)}</strong></td><td class="num-right">${c.n}</td><td class="num-right">${c.events}</td><td class="num-right">${c.median !== null ? c.median.toFixed(2) : 'NR'}</td></tr>`).join('')}</tbody></table>`;
+        mountActiveChart({
+          moduleTitle: `Kaplan-Meier 存活曲線：${tCol} by ${gCol === '__ALL__' ? '全世代' : gCol}`,
+          subtitle: `${state.datasetName} (N = ${res.nTotal})`,
+          rationaleHtml: '',
+          tablesHtml: tbl,
+          interpretation: `Kaplan-Meier 存活分析（N = ${res.nTotal}）：${statsLines[0]}。`,
+          chartSpec: {
+            type: 'km_survival',
+            curves: res.curves,
+            maxTime: res.maxTime,
+            statsLines,
+            defaults: {
+              title: `Kaplan-Meier Survival Curve${gCol !== '__ALL__' ? ` by ${gCol}` : ''}`,
+              xLabel: `Survival Time (${tCol})`,
+              yLabel: 'Cumulative Survival Probability',
+              legendTitle: gCol !== '__ALL__' ? gCol : 'Cohort'
+            }
+          }
+        }, { fromGallery: true });
+        return;
+      }
+
+      if (cg === 'roc_curve') {
+        const sCol = document.getElementById('qgRocScore')?.value;
+        const oCol = document.getElementById('qgRocOut')?.value;
+        if (!sCol || !oCol) throw new Error('請選擇連續檢驗指標與二元診斷結果欄位。');
+        const res = StatsEngine.diagnosticRocAnalysis(state.rows.map(r => r[sCol]), state.rows.map(r => r[oCol]), null);
+        const m = res.activeMetrics;
+        const tbl = `<table class="lp-table"><thead><tr><th>檢驗指標</th><th class="num-right">N (陽/陰)</th><th class="num-right">AUC (95% CI)</th><th class="num-right">最佳切點</th><th class="num-right">敏感度 / 特異度</th></tr></thead><tbody><tr><td><strong>${esc(sCol)} → ${esc(oCol)}</strong></td><td class="num-right">${res.nTotal} (${res.nPos}/${res.nNeg})</td><td class="num-right">${res.auc.toFixed(3)} (${res.aucLow.toFixed(3)}–${res.aucHigh.toFixed(3)})</td><td class="num-right">${m.cutoff.toFixed(2)}</td><td class="num-right">${(m.sens * 100).toFixed(1)}% / ${(m.spec * 100).toFixed(1)}%</td></tr></tbody></table>`;
+        mountActiveChart({
+          moduleTitle: `ROC 診斷曲線：${sCol} 預測 ${oCol}`,
+          subtitle: `AUC = ${res.auc.toFixed(3)} (N = ${res.nTotal})`,
+          rationaleHtml: '',
+          tablesHtml: tbl,
+          interpretation: `${sCol} 預測 ${oCol} 之 ROC AUC = ${res.auc.toFixed(3)}（95% CI: ${res.aucLow.toFixed(3)}–${res.aucHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(res.pAuc)}），最佳 Youden 切點為 ${m.cutoff.toFixed(2)}。`,
+          chartSpec: {
+            type: 'roc_curve',
+            rocPoints: res.rocPoints,
+            bestPt: { ...m, fpr: 1 - m.spec, tpr: m.sens },
+            statsLines: [
+              `AUC = ${res.auc.toFixed(3)} (95% CI: ${res.aucLow.toFixed(3)}–${res.aucHigh.toFixed(3)})`,
+              `p = ${StatsEngine.fmtPPlain(res.pAuc)} | Youden J = ${m.youden.toFixed(3)}`
+            ],
+            defaults: { title: `ROC Curve: ${sCol} for ${oCol}`, xLabel: '1 − Specificity (FPR)', yLabel: 'Sensitivity (TPR)' }
+          }
+        }, { fromGallery: true });
+        return;
+      }
+
+      if (cg === 'corr_heatmap') {
+        const method = document.getElementById('qgHeatMethod')?.value || 'pearson';
+        const cols = [...document.querySelectorAll('.qg-heat-chk:checked')].map(el => el.value).slice(0, 10);
+        if (cols.length < 2) {
+          renderEmptyChartStage('請於上方至少勾選 2 個連續數值欄位以繪製相關係數矩陣熱圖。');
+          return;
+        }
+        const k = cols.length;
+        const rMat = Array.from({ length: k }, () => new Array(k).fill(1));
+        const pMat = Array.from({ length: k }, () => new Array(k).fill(0));
+        for (let i = 0; i < k; i++) {
+          for (let j = i + 1; j < k; j++) {
+            try {
+              const pairRes = StatsEngine.correlationPairTest(state.rows.map(r => r[cols[i]]), state.rows.map(r => r[cols[j]]), cols[i], cols[j]);
+              const rv = method === 'spearman' ? pairRes.spearman.rho : pairRes.pearson.r;
+              const pv = method === 'spearman' ? pairRes.spearman.p : pairRes.pearson.p;
+              rMat[i][j] = rMat[j][i] = rv;
+              pMat[i][j] = pMat[j][i] = pv;
+            } catch (_) {
+              rMat[i][j] = rMat[j][i] = 0;
+              pMat[i][j] = pMat[j][i] = 1;
+            }
+          }
+        }
+        const tblRows = cols.map((ri, i) => `<tr><td><strong>${esc(ri)}</strong></td>${cols.map((_, j) => `<td class="num-right">${rMat[i][j].toFixed(2)}${i !== j && pMat[i][j] < 0.05 ? '*' : ''}</td>`).join('')}</tr>`).join('');
+        const tbl = `<table class="lp-table"><thead><tr><th>變數</th>${cols.map(c => `<th class="num-right">${esc(c)}</th>`).join('')}</tr></thead><tbody>${tblRows}</tbody></table>`;
+        mountActiveChart({
+          moduleTitle: `${method === 'spearman' ? 'Spearman' : 'Pearson'} 相關係數矩陣熱圖 (${k} 變數)`,
+          subtitle: `${state.datasetName} (有效 N = ${state.rows.length})`,
+          rationaleHtml: '',
+          tablesHtml: tbl,
+          interpretation: `完成 ${cols.join('、')} 共 ${k} 個連續變數之 ${method === 'spearman' ? 'Spearman ρ' : 'Pearson r'} 相關係數矩陣熱圖（* p < 0.05, ** p < 0.01, *** p < 0.001）。`,
+          chartSpec: {
+            type: 'corr_heatmap',
+            labels: cols,
+            rMat,
+            pMat,
+            defaults: {
+              title: `${method === 'spearman' ? 'Spearman ρ' : 'Pearson r'} Correlation Matrix Heatmap`,
+              subtitle: '* p < 0.05, ** p < 0.01, *** p < 0.001'
+            }
+          }
+        }, { fromGallery: true });
+        return;
+      }
+
+      if (cg === 'forest_or') {
+        const yCol = document.getElementById('qgForOut')?.value;
+        const posVal = document.getElementById('qgForPos')?.value;
+        const selCols = [...document.querySelectorAll('.qg-for-chk:checked')].map(el => el.value);
+        if (!yCol || !posVal) throw new Error('請選擇二元結果欄位與陽性事件值。');
+        if (!selCols.length) {
+          renderEmptyChartStage('請於上方至少勾選 1 個預測因子以繪製勝算比 (OR) 森林圖。');
+          return;
+        }
+        const colDefs = selCols.map(cn => {
+          const meta = state.columns.find(c => c.name === cn);
+          return { col: cn, type: meta?.type === 'numeric' ? 'numeric' : 'categorical' };
+        });
+        const res = StatsEngine.logisticUniMultiPipeline(state.rows, yCol, posVal, colDefs, selCols);
+        const forestItems = res.tableRows
+          .filter(r => r.multi || r.uni)
+          .map(r => {
+            const src = r.multi || r.uni;
+            return { label: r.label, est: src.or, ciLow: src.ciLow, ciHigh: src.ciHigh, p: src.p };
+          });
+        if (!forestItems.length) throw new Error('所選欄位完整樣本不足以估計勝算比，請減少或更換預測因子。');
+        const tbl = `<table class="lp-table"><thead><tr><th>預測因子</th><th class="num-right">Adjusted OR (95% CI)</th><th class="num-right">p-value</th></tr></thead><tbody>${forestItems.map(it => `<tr><td><strong>${esc(it.label)}</strong></td><td class="num-right">${it.est.toFixed(3)} (${it.ciLow.toFixed(3)}–${it.ciHigh.toFixed(3)})</td><td class="num-right">${fmtP(it.p)}</td></tr>`).join('')}</tbody></table>`;
+        mountActiveChart({
+          moduleTitle: `多變項羅吉斯勝算比森林圖 (${yCol} = ${posVal})`,
+          subtitle: `完整個案 N = ${res.multiN} (事件數 = ${res.multiEvents})`,
+          rationaleHtml: '',
+          tablesHtml: tbl,
+          interpretation: `多變項羅吉斯迴歸森林圖（結局：${yCol} = ${posVal}，N = ${res.multiN}）。`,
+          chartSpec: {
+            type: 'forest_hr',
+            nullVal: 1.0,
+            items: forestItems,
+            defaults: {
+              title: `Adjusted Odds Ratios Forest Plot (${yCol} = ${posVal})`,
+              subtitle: `Complete Cases N = ${res.multiN}, Events = ${res.multiEvents}`,
+              xLabel: 'Odds Ratio (95% CI)',
+              yLabel: ''
+            }
+          }
+        }, { fromGallery: true });
+      }
+    } catch (err) {
+      renderEmptyChartStage(`無法繪製此圖表：${err.message}`);
+    }
   }
 
   /* -------------------- ONE-CLICK COPY: WORD THREE-LINE TABLES & ZH/EN RESULTS -------------------- */
   function getActiveResultAreaId() {
+    if (state.activeTab === 'stats') {
+      if (state.statsCategory === 'medA') return 'medAResultArea';
+      if (state.statsCategory === 'medB') return 'medBResultArea';
+      return 'mapResultArea';
+    }
     if (state.activeTab === 'map') return 'mapResultArea';
     if (state.activeTab === 'medA') return 'medAResultArea';
     if (state.activeTab === 'medB') return 'medBResultArea';
@@ -4348,9 +5388,16 @@ const App = (() => {
   }
 
   function resetChartStyle() {
-    if (!state.activeAnalysis) return;
     state.activeChartPreset = 'loro_piana';
-    mountActiveChart(state.activeAnalysis);
+    if (!state.activeAnalysis) {
+      const { label, ...presetProps } = getChartPresetConfig('loro_piana');
+      state.chartCustomCfg = { ...ChartStudio.defaultConfig(), ...presetProps, customColors: [] };
+      syncStudioInputsFromCfg();
+      toast('已重設圖表外觀選項為系統預設值');
+      return;
+    }
+    const isGalleryCustom = state.activeTab === 'charts' && state.chartGalleryType !== 'from_stats';
+    mountActiveChart(state.activeAnalysis, { fromGallery: isGalleryCustom });
     toast('已重設圖表樣式為系統預設值');
   }
 
@@ -4390,7 +5437,10 @@ const App = (() => {
   }
 
   function downloadActiveChart(fmt) {
-    if (!state.activeAnalysis?.chartSvg) return;
+    if (!state.activeAnalysis?.chartSvg) {
+      toast('請先上傳資料並產生圖表後再下載圖檔');
+      return;
+    }
     const slug = (state.activeAnalysis.moduleTitle || 'figure').replace(/[^\w\u4e00-\u9fa5]+/g, '_').slice(0, 40);
     if (fmt === 'svg') {
       ChartStudio.downloadSVG(state.activeAnalysis.chartSvg, `${slug}.svg`);
@@ -4436,15 +5486,20 @@ const App = (() => {
   }
 
   function saveActiveAnalysisToVault() {
-    if (!state.activeAnalysis) return;
+    if (!state.activeAnalysis) {
+      toast('請先執行統計分析或繪製圖表後再存入匯出匣');
+      return;
+    }
     pushToVault(state.activeAnalysis);
   }
 
+  let _vaultSeq = 0;
   function pushToVault(item) {
+    _vaultSeq += 1;
     const entry = {
-      id: 'REP-' + Date.now(),
+      id: `REP-${Date.now()}-${_vaultSeq}-${Math.random().toString(36).slice(2, 5)}`,
       timestamp: new Date().toLocaleString('zh-TW', { hour12: false }),
-      datasetName: state.datasetName,
+      datasetName: state.datasetName || '手動計算模組',
       moduleTitle: item.moduleTitle,
       subtitle: item.subtitle || '',
       rationaleHtml: item.rationaleHtml || '',
@@ -4456,7 +5511,7 @@ const App = (() => {
     };
     state.vault.unshift(entry);
     saveVaultToStorage();
-    toast('✦ 已存入「報告典藏室」！可隨時前往檢視或自訂批次匯出 Word / PDF / ZIP');
+    toast('✦ 已存入「第 5 步：結果匯出匣」！可隨時前往下載 Word (.docx) / PDF / ZIP');
   }
 
   function updateVaultBatchBar() {
@@ -4498,6 +5553,7 @@ const App = (() => {
   }
 
   function renderVault() {
+    renderUploadStep();
     const emptyEl = document.getElementById('vaultEmptyState');
     const listEl = document.getElementById('vaultCardsContainer');
     if (!state.vault.length) {
@@ -4576,12 +5632,12 @@ const App = (() => {
 
   function clearVault() {
     if (!state.vault.length) return;
-    if (!confirm('確定要清空報告典藏室中的所有報告嗎？')) return;
+    if (!confirm('確定要清空匯出匣中的所有報告嗎？')) return;
     state.vault = [];
     state.selectedVaultIds.clear();
     saveVaultToStorage();
     renderVault();
-    toast('已清空報告典藏室');
+    toast('已清空第 5 步結果匯出匣');
   }
 
   function triggerBlobDownload(blob, filename) {
@@ -4601,7 +5657,7 @@ const App = (() => {
 
   async function exportItems(items, mode, filenameBase) {
     if (!items.length) {
-      toast('目前無可匯出的報告項目，請先將分析存入報告典藏室');
+      toast('目前無可匯出的報告項目，請先將統計分析或圖表存入第 5 步匯出匣');
       return;
     }
     try {
@@ -4676,6 +5732,7 @@ const App = (() => {
     toggleTheme,
     switchTab,
     goToStep,
+    selectStatsCategory,
     handleFileSelect,
     activateUploadedFile,
     removeUploadedFile,
@@ -4683,7 +5740,6 @@ const App = (() => {
     switchExcelSheet,
     setPreviewMode,
     switchIngestMode,
-    fillPasteExample,
     clearPasteInput,
     ingestPastedData,
     setColumnTypeOverride,
@@ -4701,11 +5757,11 @@ const App = (() => {
     removeDerivedGroup,
     toggleOutlierExclusion,
     resetDataPrep,
-    loadSample,
     applyMissingStrategy,
     setMissingScopeMode,
     toggleMissingTargetCol,
     selectAllMissingTargetCols,
+    exportCurrentExcel,
     exportCurrentCSV,
     saveProfileToVault,
     toggleTestWizard,
@@ -4732,6 +5788,10 @@ const App = (() => {
     toggleRiskMode,
     onPowerDesignChange,
     runMedBAnalysis,
+    openChartStudioFromStats,
+    selectChartGalleryType,
+    onQuickForestOutcomeChange,
+    runQuickGalleryChart,
     switchCopyLang,
     copyTableFromContainer,
     copyActiveTables,

@@ -2154,6 +2154,192 @@ select.form-control {
   color: var(--lp-kummel);
 }
 
+/* ==================== 5-STEP WORKFLOW: STEP CALLOUT, STATS CATEGORIES & CHART GALLERY ==================== */
+
+.step-guide-callout {
+  padding: 12px 15px;
+  background: linear-gradient(95deg, var(--lp-kummel-soft) 0%, var(--lp-surface-elevated) 100%);
+  border: 1px solid var(--lp-vicuna);
+  border-left: 4px solid var(--lp-kummel);
+  border-radius: var(--radius-sm);
+  font-size: 0.82rem;
+  line-height: 1.55;
+  color: var(--lp-ink);
+}
+
+.stats-category-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+@media (max-width: 900px) {
+  .stats-category-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.stats-cat-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 14px 18px;
+  background: var(--lp-surface);
+  border: 1px solid var(--lp-border-strong);
+  border-top: 3px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: var(--transition);
+  font-family: var(--font-sans);
+  box-shadow: var(--shadow-card);
+}
+
+.stats-cat-btn:hover {
+  border-color: var(--lp-kummel);
+  background: var(--lp-surface-elevated);
+  transform: translateY(-1px);
+}
+
+.stats-cat-btn.active {
+  background: var(--lp-surface-elevated);
+  border-color: var(--lp-kummel);
+  border-top-color: var(--lp-kummel);
+  box-shadow: var(--shadow-hover);
+}
+
+.stats-cat-num {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--lp-kummel);
+  margin-bottom: 3px;
+}
+
+.stats-cat-title {
+  font-family: var(--font-serif);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--lp-ink);
+  margin-bottom: 2px;
+}
+
+.stats-cat-sub {
+  font-size: 0.75rem;
+  color: var(--lp-taupe);
+}
+
+/* Visual Chart Type Gallery (Step 04) */
+.chart-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 10px;
+}
+
+.chart-type-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 12px 14px;
+  background: var(--lp-surface-elevated);
+  border: 1px solid var(--lp-border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: var(--transition);
+  font-family: var(--font-sans);
+}
+
+.chart-type-card:hover {
+  border-color: var(--lp-kummel);
+  background: var(--lp-kummel-soft);
+  transform: translateY(-1px);
+}
+
+.chart-type-card.active {
+  border-color: var(--lp-kummel);
+  border-left: 3.5px solid var(--lp-kummel);
+  background: var(--lp-kummel-soft);
+  box-shadow: 0 3px 10px rgba(28, 22, 18, 0.08);
+}
+
+.chart-type-icon {
+  font-size: 1.25rem;
+  margin-bottom: 4px;
+  line-height: 1;
+}
+
+.chart-type-name {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--lp-ink);
+  margin-bottom: 3px;
+}
+
+.chart-type-card.active .chart-type-name {
+  color: var(--lp-kummel);
+}
+
+.chart-type-desc {
+  font-size: 0.73rem;
+  color: var(--lp-taupe);
+  line-height: 1.4;
+}
+
+.quick-chart-var-bar {
+  margin-top: 14px;
+  padding: 14px 16px;
+  background: var(--lp-surface-elevated);
+  border: 1px solid var(--lp-vicuna);
+  border-left: 3.5px solid var(--lp-kummel);
+  border-radius: var(--radius-sm);
+}
+
+.quick-var-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.inline-chart-cta-card {
+  margin-top: 14px;
+  padding: 14px 18px;
+  background: var(--lp-surface-elevated);
+  border: 1px solid var(--lp-vicuna);
+  border-left: 3.5px solid var(--lp-kummel);
+  border-radius: var(--radius-sm);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.inline-chart-mini {
+  max-width: 240px;
+  max-height: 135px;
+  overflow: hidden;
+  border: 1px solid var(--lp-border);
+  background: var(--lp-surface);
+  padding: 4px;
+  border-radius: 2px;
+}
+
+.inline-chart-mini svg {
+  width: 100%;
+  height: auto;
+  max-height: 125px;
+  display: block;
+}
+
+.inline-chart-info {
+  flex: 1;
+  min-width: 240px;
+}
+
 /* Quick Copy Results Ribbon */
 .quick-copy-card {
   margin-top: 14px;

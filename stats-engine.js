@@ -215,12 +215,24 @@ const StatsEngine = (() => {
   }
 
   /* -------------------- Basic Descriptive Helpers -------------------- */
+  const ENGINE_MISSING_SET = new Set([
+    '', 'NA', 'N/A', '#N/A', 'NAN', 'NULL', 'NONE', 'MISSING',
+    '.', '-', '—', '–', '#VALUE!', '#DIV/0!', '#REF!', '#NAME?', '#NUM!'
+  ]);
+
+  function parseEngineNum(v) {
+    if (v === null || v === undefined || typeof v === 'boolean') return NaN;
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    const s = String(v).trim();
+    if (s === '' || ENGINE_MISSING_SET.has(s.toUpperCase())) return NaN;
+    const n = Number(s.replace(/,/g, ''));
+    return Number.isFinite(n) ? n : NaN;
+  }
+
   function cleanNums(arr) {
     const out = [];
     for (let i = 0; i < arr.length; i++) {
-      const v = arr[i];
-      if (v === null || v === undefined || v === '') continue;
-      const n = Number(v);
+      const n = parseEngineNum(arr[i]);
       if (Number.isFinite(n)) out.push(n);
     }
     return out;
@@ -935,8 +947,12 @@ const StatsEngine = (() => {
   function parseEventBinary(val) {
     if (val === null || val === undefined || val === '') return NaN;
     const s = String(val).trim().toUpperCase();
-    if (s === '1' || s === '1.0' || s.startsWith('1:') || s === 'TRUE' || s === 'YES' || s === 'DEAD' || s === 'DECEASED' || s === 'EVENT') return 1;
-    if (s === '0' || s === '0.0' || s.startsWith('0:') || s === 'FALSE' || s === 'NO' || s === 'ALIVE' || s === 'LIVING' || s === 'CENSORED') return 0;
+    if (s === '1' || s === '1.0' || s.startsWith('1:') || s === 'TRUE' || s === 'YES' || s === 'Y' ||
+        s === 'DEAD' || s === 'DECEASED' || s === 'EVENT' || s === 'POSITIVE' || s === 'POS' ||
+        s === 'WITH TUMOR' || s === 'RECURRED' || s === 'PROGRESSED' || s === '陽性' || s === '有' || s === '死亡' || s === '復發') return 1;
+    if (s === '0' || s === '0.0' || s.startsWith('0:') || s === 'FALSE' || s === 'NO' || s === 'N' ||
+        s === 'ALIVE' || s === 'LIVING' || s === 'CENSORED' || s === 'NEGATIVE' || s === 'NEG' ||
+        s === 'TUMOR FREE' || s === 'DISEASEFREE' || s === 'DISEASE FREE' || s === '陰性' || s === '無' || s === '存活') return 0;
     const num = Number(s);
     if (num === 1) return 1;
     if (num === 0) return 0;
@@ -1216,7 +1232,8 @@ const StatsEngine = (() => {
           .filter(v => v !== null && v !== undefined && String(v).trim() !== '')
           .map(v => String(v).trim());
         const levels = [...new Set(vals)].sort();
-        if (levels.length >= 2) {
+        // Safeguard: skip high-cardinality string columns (>12 levels, e.g. IDs/dates) to prevent singular matrices
+        if (levels.length >= 2 && levels.length <= 12) {
           const ref = levels[0];
           for (let li = 1; li < levels.length; li++) {
             const lvl = levels[li];
@@ -1705,12 +1722,32 @@ const StatsEngine = (() => {
   }
 
   /* -------------------- Medical Biostat B2: Diagnostic Test & ROC Curve -------------------- */
-  function diagnosticRocAnalysis(scoresRaw, outcomesRaw, customCutoff = null) {
+  function diagnosticRocAnalysis(scoresRaw, outcomesRaw, customCutoff = null, positiveValue = null) {
+    // Fallback auto-binary mapping if outcome has 2 arbitrary text/code levels (e.g. "GroupA"/"GroupB" or "1"/"2")
+    let fallbackPosStr = null;
+    if (positiveValue !== null && positiveValue !== undefined && String(positiveValue).trim() !== '') {
+      fallbackPosStr = String(positiveValue).trim();
+    } else {
+      const nonBlankOutcomes = outcomesRaw.filter(v => !isBlank(v)).map(v => String(v).trim());
+      const parsedValid = nonBlankOutcomes.filter(v => {
+        const b = parseEventBinary(v);
+        return b === 0 || b === 1;
+      });
+      if (parsedValid.length < nonBlankOutcomes.length * 0.8) {
+        const uniqLvls = [...new Set(nonBlankOutcomes)].sort();
+        if (uniqLvls.length === 2) {
+          fallbackPosStr = uniqLvls[1];
+        }
+      }
+    }
+
     const data = [];
     for (let i = 0; i < Math.min(scoresRaw.length, outcomesRaw.length); i++) {
       if (isBlank(scoresRaw[i]) || isBlank(outcomesRaw[i])) continue;
-      const s = Number(scoresRaw[i]);
-      const y = parseEventBinary(outcomesRaw[i]);
+      const s = parseEngineNum(scoresRaw[i]);
+      let y = fallbackPosStr !== null
+        ? (String(outcomesRaw[i]).trim() === fallbackPosStr ? 1 : 0)
+        : parseEventBinary(outcomesRaw[i]);
       if (Number.isFinite(s) && (y === 0 || y === 1)) data.push({ s, y });
     }
     const pos = data.filter(d => d.y === 1);
