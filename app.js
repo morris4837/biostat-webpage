@@ -1138,13 +1138,13 @@ const App = (() => {
           }
           const v = Number(rawV);
           if (dg.mode === 'median') {
-            out[dg.newCol] = v >= q50 ? `High (≥${q50.toFixed(2)})` : `Low (<${q50.toFixed(2)})`;
+            out[dg.newCol] = v > q50 ? `High (>${q50.toFixed(2)})` : `Low (≤${q50.toFixed(2)})`;
           } else if (dg.mode === 'custom') {
-            out[dg.newCol] = v >= cutVal ? `≥ ${cutVal}` : `< ${cutVal}`;
+            out[dg.newCol] = v > cutVal ? `> ${cutVal}` : `≤ ${cutVal}`;
           } else if (dg.mode === 'tertile') {
-            out[dg.newCol] = v < q33 ? 'T1 (Low)' : (v < q67 ? 'T2 (Mid)' : 'T3 (High)');
+            out[dg.newCol] = v <= q33 ? 'T1 (Low)' : (v <= q67 ? 'T2 (Mid)' : 'T3 (High)');
           } else if (dg.mode === 'quartile') {
-            out[dg.newCol] = v < q25 ? 'Q1' : (v < q50 ? 'Q2' : (v < q75 ? 'Q3' : 'Q4'));
+            out[dg.newCol] = v <= q25 ? 'Q1' : (v <= q50 ? 'Q2' : (v <= q75 ? 'Q3' : 'Q4'));
           }
           return out;
         });
