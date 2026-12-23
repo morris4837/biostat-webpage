@@ -1231,7 +1231,14 @@ const StatsEngine = (() => {
           .map(r => r[cd.col])
           .filter(v => v !== null && v !== undefined && String(v).trim() !== '')
           .map(v => String(v).trim());
-        const levels = [...new Set(vals)].sort();
+        // Reference-aware sort: place Low / < / 0 / No / Negative / Control / T1 / Q1 first as reference group
+        const refRank = s => {
+          const u = String(s).trim().toLowerCase();
+          if (/^(low\b|<|0\b|0:|no\b|false\b|neg|control|placebo|normal|non-|unexposed|t1\b|q1\b|stage\s*i\b|g1\b|低|無|陰性|對照)/.test(u)) return 0;
+          if (/^(high\b|>=|≥|1\b|1:|yes\b|true\b|pos|treat|drug|exposed|t3\b|q3\b|q4\b|stage\s*iii|stage\s*iv|g3\b|g4\b|高|有|陽性)/.test(u)) return 2;
+          return 1;
+        };
+        const levels = [...new Set(vals)].sort((a, b) => (refRank(a) - refRank(b)) || a.localeCompare(b));
         // Safeguard: skip high-cardinality string columns (>12 levels, e.g. IDs/dates) to prevent singular matrices
         if (levels.length >= 2 && levels.length <= 12) {
           const ref = levels[0];

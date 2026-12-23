@@ -3366,6 +3366,7 @@ const App = (() => {
     const nonNumCat = getColsByFilter(c => c.type !== 'numeric' && c.uniqueCount >= 2 && c.uniqueCount <= 12);
     const catCols = nonNumCat.length ? nonNumCat : getColsByFilter(c => c.uniqueCount >= 2 && c.uniqueCount <= 8);
 
+    const derivedNames = state.derivedGroups.map(d => d.newCol);
     if (sub === 'km') {
       ctrlEl.innerHTML = `
         <div class="form-group"><label class="form-label">存活追蹤時間欄位 (Time ≥ 0)</label>
@@ -3376,22 +3377,24 @@ const App = (() => {
         </div>
         <div class="form-group"><label class="form-label">分組比較欄位 (選填)</label>
           <select id="kmGroupCol" class="form-control" onchange="App.runMedAAnalysis()">
-            ${buildOptions(catCols, ['ALK_Expression_Group', 'Treatment_Arm', 'Sex', 'Neoplasm Histologic Grade', 'Tumor_Stage'])}
+            ${buildOptions(catCols, [...derivedNames, 'ALK_Expression_Group', 'Treatment_Arm', 'Sex', 'Neoplasm Histologic Grade', 'Tumor_Stage'])}
             <option value="__ALL__" ${!catCols.length ? 'selected' : ''}>不分組（全體單一存活曲線）</option>
           </select>
         </div>
         <button class="btn-lp btn-lp-primary" style="width:100%;" onclick="App.runMedAAnalysis()">計算 Kaplan-Meier 與繪圖</button>
       `;
     } else if (sub === 'cox') {
+      const derivedSet = new Set(derivedNames);
       const candCols = state.columns.filter(c =>
         c.uniqueCount >= 2 &&
         (c.type === 'numeric' || c.uniqueCount <= 10) &&
         !isLikelyIdOrMetaCol(c) &&
         !/(^os[_\s](months|event|status)$|overall.?survival)/i.test(c.name.trim())
-      );
-      const defaultUniSet = new Set(
-        [...candCols].sort((a, b) => a.missing - b.missing).slice(0, Math.min(8, candCols.length)).map(c => c.name)
-      );
+      ).sort((a, b) => (derivedSet.has(b.name) ? 1 : 0) - (derivedSet.has(a.name) ? 1 : 0));
+      const defaultUniSet = new Set([
+        ...derivedNames.filter(n => candCols.some(c => c.name === n)),
+        ...[...candCols].sort((a, b) => a.missing - b.missing).slice(0, Math.min(8, candCols.length)).map(c => c.name)
+      ]);
       if (!state.coxMultiSelected) {
         state.coxMultiSelected = [...defaultUniSet].slice(0, 4);
       } else {
@@ -3422,14 +3425,20 @@ const App = (() => {
         <div class="form-group"><label class="form-label">事件狀態欄位 (1=事件, 0=設限)</label>
           <select id="coxEventCol" class="form-control" onchange="App.runMedAAnalysis()">${buildOptions(allCols, ['Overall Survival Status', 'OS status', 'OS_Event', 'OS_STATUS', 'Progression Free Status', 'Status', 'Event'])}</select>
         </div>
-        <div class="form-group"><label class="form-label">1. 單變項候選因子 (Crude HR)</label>
+        <div class="form-group">
+          <label class="form-label">1. 單變項候選因子 (Crude HR)</label>
+          <div class="btn-group" style="margin-bottom:6px;">
+            <button type="button" class="btn-lp btn-sm" onclick="App.selectAllCoxCand(true)">全選</button>
+            <button type="button" class="btn-lp btn-sm" onclick="App.selectAllCoxCand(false)">清空（自行勾選單一因子）</button>
+          </div>
           <div class="checkbox-list">${chkList}</div>
         </div>
         <div class="form-group">
           <label class="form-label">2. 勾選進入「多變項模型」之因子 (Adjusted HR)</label>
           <div class="btn-group" style="margin-bottom:6px;">
-            <button class="btn-lp btn-sm" onclick="App.autoFilterCoxMulti(0.10)">自動勾選單變項 p &lt; 0.10</button>
-            <button class="btn-lp btn-sm" onclick="App.autoFilterCoxMulti(0.05)">p &lt; 0.05</button>
+            <button type="button" class="btn-lp btn-sm" onclick="App.autoFilterCoxMulti(0.10)">自動勾選 p &lt; 0.10</button>
+            <button type="button" class="btn-lp btn-sm" onclick="App.autoFilterCoxMulti(0.05)">p &lt; 0.05</button>
+            <button type="button" class="btn-lp btn-sm" onclick="App.clearCoxMulti()">清空（僅看單變項）</button>
           </div>
           <div class="checkbox-list" id="coxMultiBox">${multiChkList}</div>
         </div>
@@ -3582,6 +3591,23 @@ const App = (() => {
     const ci = document.getElementById('logCriteriaInput');
     if (ci) ci.value = state.logCriteriaText;
     runMedAAnalysis();
+  }
+
+  function selectAllCoxCand(selectAll) {
+    document.querySelectorAll('.cox-cand-chk').forEach(el => { el.checked = Boolean(selectAll); });
+    if (selectAll) {
+      runMedAAnalysis();
+    } else {
+      const area = document.getElementById('medAResultArea');
+      if (area) area.innerHTML = '<div class="lp-card" style="color:var(--lp-taupe);">已清空單變項候選因子，請於左側勾選欲分析之因子（例如 MSLN_HiLo）即可立即計算單變項 Cox HR 與森林圖。</div>';
+    }
+  }
+
+  function clearCoxMulti() {
+    state.coxMultiSelected = [];
+    document.querySelectorAll('.cox-multi-chk').forEach(el => { el.checked = false; });
+    runMedAAnalysis();
+    toast('已切換為「純單變項 Univariate Cox」模式');
   }
 
   function onCoxMultiToggle() {
@@ -3749,9 +3775,14 @@ const App = (() => {
           </tr>`;
         }).join('');
 
+        const uniFirst = res.tableRows.find(r => r.uni)?.uni;
+        const isMultiMode = multiNames.length > 0 && res.multiN > 0;
+        const dispN = isMultiMode ? res.multiN : (uniFirst?.n ?? 0);
+        const dispEvents = isMultiMode ? res.multiEvents : (uniFirst?.events ?? 0);
+
         const tbl = `
           <div class="lp-card">
-            <div class="lp-card-title"><span>Cox 比例風險迴歸：單變項 Crude HR vs 多變項 Adjusted HR 並排表</span></div>
+            <div class="lp-card-title"><span>${isMultiMode ? 'Cox 比例風險迴歸：單變項 Crude HR vs 多變項 Adjusted HR 並排表' : '單變項 Cox 比例風險迴歸 (Univariate Cox Regression)'}</span></div>
             <div class="table-scroll">
               <table class="lp-table">
                 <thead>
@@ -3767,7 +3798,9 @@ const App = (() => {
               </table>
             </div>
             <div id="coxFootnoteLive" class="footnote-note">
-              多變項模型（完整個案 N = ${res.multiN}，事件數 = ${res.multiEvents}）變數篩選標準：${esc(state.coxCriteriaText)}
+              ${isMultiMode
+                ? `多變項模型（完整個案 N = ${dispN}，事件數 = ${dispEvents}）變數篩選標準：${esc(state.coxCriteriaText)}`
+                : `單變項 Cox 迴歸分析（有效個案 N = ${dispN}，事件數 = ${dispEvents}）。參考組 (Reference) 為括號中 vs 後方之組別。`}
             </div>
           </div>`;
         area.innerHTML = tbl;
@@ -3775,18 +3808,24 @@ const App = (() => {
         const forestItems = res.tableRows
           .filter(r => r.multi || r.uni)
           .map(r => {
-            const src = r.multi || r.uni;
+            const src = isMultiMode ? (r.multi || r.uni) : r.uni;
             return { label: r.label, est: src.hr, ciLow: src.ciLow, ciHigh: src.ciHigh, p: src.p };
           });
 
-        const sigCox = res.tableRows.filter(r => r.multi && r.multi.p < 0.05);
-        const coxZh = `多變項 Cox 比例風險迴歸（完整個案 N = ${res.multiN}，事件數 = ${res.multiEvents}）分析顯示：${sigCox.length ? sigCox.map(r => `${r.label} 為獨立顯著因子（Adjusted HR = ${r.multi.hr.toFixed(3)}, 95% CI: ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)}）`).join('；') : '所納入之共變項均未達獨立統計顯著水準'}。`;
-        const coxEn = `In multivariable Cox proportional hazards regression (N = ${res.multiN}, ${res.multiEvents} events), ${sigCox.length ? sigCox.map(r => `${r.label} was independently associated with survival (adjusted HR = ${r.multi.hr.toFixed(3)}, 95% CI ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)})`).join('; ') : 'none of the included covariates reached independent statistical significance'}.`;
+        const sigCox = isMultiMode
+          ? res.tableRows.filter(r => r.multi && r.multi.p < 0.05)
+          : res.tableRows.filter(r => r.uni);
+        const coxZh = isMultiMode
+          ? `多變項 Cox 比例風險迴歸（完整個案 N = ${dispN}，事件數 = ${dispEvents}）分析顯示：${sigCox.length ? sigCox.map(r => `${r.label} 為獨立顯著因子（Adjusted HR = ${r.multi.hr.toFixed(3)}, 95% CI: ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)}）`).join('；') : '所納入之共變項均未達獨立統計顯著水準'}。`
+          : `單變項 Cox 比例風險迴歸（N = ${dispN}，事件數 = ${dispEvents}）結果：${sigCox.map(r => `${r.label} 之 HR = ${r.uni.hr.toFixed(3)}（95% CI: ${r.uni.ciLow.toFixed(3)}–${r.uni.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.uni.p)}）`).join('；')}。`;
+        const coxEn = isMultiMode
+          ? `In multivariable Cox proportional hazards regression (N = ${dispN}, ${dispEvents} events), ${sigCox.length ? sigCox.map(r => `${r.label} was independently associated with survival (adjusted HR = ${r.multi.hr.toFixed(3)}, 95% CI ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)})`).join('; ') : 'none of the included covariates reached independent statistical significance'}.`
+          : `In univariate Cox proportional hazards regression (N = ${dispN}, ${dispEvents} events), ${sigCox.map(r => `${r.label} yielded HR = ${r.uni.hr.toFixed(3)} (95% CI ${r.uni.ciLow.toFixed(3)}–${r.uni.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.uni.p)})`).join('; ')}.`;
 
         mountActiveChart({
-          moduleTitle: `Cox 比例風險迴歸並排表與森林圖 (${tCol})`,
-          subtitle: `多變項完整樣本 N = ${res.multiN} (事件數 = ${res.multiEvents})`,
-          rationaleHtml: `<div class="advisor-box"><div class="advisor-title">多變項 Cox 模型篩選準則</div><p class="advisor-text">${esc(state.coxCriteriaText)}</p></div>`,
+          moduleTitle: `${isMultiMode ? 'Cox 比例風險迴歸並排表與森林圖' : '單變項 Cox 迴歸與森林圖'} (${tCol})`,
+          subtitle: `有效樣本 N = ${dispN} (事件數 = ${dispEvents})`,
+          rationaleHtml: isMultiMode ? `<div class="advisor-box"><div class="advisor-title">多變項 Cox 模型篩選準則</div><p class="advisor-text">${esc(state.coxCriteriaText)}</p></div>` : '',
           tablesHtml: tbl,
           interpretation: coxZh,
           interpretationEn: coxEn,
@@ -3795,8 +3834,8 @@ const App = (() => {
             nullVal: 1.0,
             items: forestItems,
             defaults: {
-              title: multiNames.length ? 'Multivariable Cox Regression — Adjusted Hazard Ratios' : 'Univariate Cox Hazard Ratios',
-              subtitle: `Complete Cases N = ${res.multiN}, Events = ${res.multiEvents}`,
+              title: isMultiMode ? 'Multivariable Cox Regression — Adjusted Hazard Ratios' : 'Univariate Cox Regression — Hazard Ratios',
+              subtitle: `N = ${dispN}, Events = ${dispEvents}`,
               xLabel: 'Hazard Ratio (95% CI)',
               yLabel: ''
             }
@@ -4671,7 +4710,7 @@ const App = (() => {
           <div class="form-group" style="margin:0;">
             <label class="form-label">分組比較欄位 (選填)</label>
             <select id="qgKmGrp" class="form-control" onchange="App.runQuickGalleryChart()">
-              ${buildOptions(grpCols, ['Sex', 'Neoplasm Histologic Grade', 'Stage', 'Grade', 'Group', 'Subtype'])}
+              ${buildOptions(grpCols, [...state.derivedGroups.map(d => d.newCol), 'Sex', 'Neoplasm Histologic Grade', 'Stage', 'Grade', 'Group', 'Subtype'])}
               <option value="__ALL__" ${!grpCols.length ? 'selected' : ''}>不分組（全體單一存活曲線）</option>
             </select>
           </div>
@@ -5772,6 +5811,8 @@ const App = (() => {
     onBranchOverride,
     runMapAnalysis,
     selectMedASub,
+    selectAllCoxCand,
+    clearCoxMulti,
     onCoxMultiToggle,
     onCoxCriteriaInput,
     autoFilterCoxMulti,
