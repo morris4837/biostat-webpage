@@ -136,10 +136,32 @@ const ChartStudio = (() => {
     return v.toFixed(2);
   }
 
+  function isDarkColor(hex) {
+    const m = String(hex || '').trim().match(/^#([0-9a-f]{6})$/i);
+    if (!m) return false;
+    const v = parseInt(m[1], 16);
+    const r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 120;
+  }
+
+  function themeInk(cfg) {
+    const dark = isDarkColor(cfg.plotBgColor || cfg.bgColor);
+    const pureBlack = cfg.frameStyle === 'spss_box' || cfg.textColor === '#000000' || cfg.textColor === '#111111';
+    return {
+      dark,
+      axisStroke: dark ? '#C8BCB0' : (pureBlack ? '#000000' : '#4A423D'),
+      gridStroke: dark ? '#3D342E' : '#DFD6CA',
+      mutedText: dark ? '#B8ADA0' : (pureBlack ? '#333333' : '#6E635B'),
+      borderStroke: dark ? '#5A4D44' : '#B8ADA0',
+      strongStroke: dark ? '#EFE6D8' : '#231F1D'
+    };
+  }
+
   function renderFrameAndAxes(svgParts, cfg, box, xAxis, yAxis, xCatLabels = null) {
     const { left, top, w, h } = box;
     const plotFill = cfg.plotBgColor || (cfg.frameStyle === 'spss_box' ? '#F2F2F2' : '#FFFFFF');
-    const axisStroke = (cfg.frameStyle === 'spss_box' || cfg.textColor === '#000000' || cfg.textColor === '#111111') ? '#000000' : '#4A423D';
+    const ink = themeInk(cfg);
+    const axisStroke = ink.axisStroke;
 
     svgParts.push(`<rect x="${left}" y="${top}" width="${w}" height="${h}" fill="${esc(plotFill)}"/>`);
 
@@ -149,7 +171,7 @@ const ChartStudio = (() => {
         const py = top + h - ((yt - yAxis.min) / (yAxis.max - yAxis.min)) * h;
         if (py < top - 1 || py > top + h + 1) continue;
         if (cfg.showGrid) {
-          svgParts.push(`<line x1="${left}" y1="${py.toFixed(1)}" x2="${left + w}" y2="${py.toFixed(1)}" stroke="#DFD6CA" stroke-width="0.8"/>`);
+          svgParts.push(`<line x1="${left}" y1="${py.toFixed(1)}" x2="${left + w}" y2="${py.toFixed(1)}" stroke="${ink.gridStroke}" stroke-width="0.8"/>`);
         }
         svgParts.push(`<line x1="${left - 5}" y1="${py.toFixed(1)}" x2="${left}" y2="${py.toFixed(1)}" stroke="${axisStroke}" stroke-width="1"/>`);
         svgParts.push(`<text x="${left - 9}" y="${(py + cfg.tickSize * 0.35).toFixed(1)}" text-anchor="end" fill="${esc(cfg.textColor)}" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.tickSize}">${esc(fmtTick(yt))}</text>`);
@@ -169,7 +191,7 @@ const ChartStudio = (() => {
         const px = left + ((xt - xAxis.min) / (xAxis.max - xAxis.min)) * w;
         if (px < left - 1 || px > left + w + 1) continue;
         if (cfg.showGrid && cfg.frameStyle === 'spss_box') {
-          svgParts.push(`<line x1="${px.toFixed(1)}" y1="${top}" x2="${px.toFixed(1)}" y2="${top + h}" stroke="#E5E5E5" stroke-width="0.6"/>`);
+          svgParts.push(`<line x1="${px.toFixed(1)}" y1="${top}" x2="${px.toFixed(1)}" y2="${top + h}" stroke="${ink.gridStroke}" stroke-width="0.6"/>`);
         }
         svgParts.push(`<line x1="${px.toFixed(1)}" y1="${top + h}" x2="${px.toFixed(1)}" y2="${top + h + 5}" stroke="${axisStroke}" stroke-width="1"/>`);
         svgParts.push(`<text x="${px.toFixed(1)}" y="${top + h + 18 + cfg.tickSize * 0.3}" text-anchor="middle" fill="${esc(cfg.textColor)}" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.tickSize}">${esc(fmtTick(xt))}</text>`);
@@ -178,13 +200,13 @@ const ChartStudio = (() => {
 
     // Spines
     if (cfg.frameStyle === 'spss_box') {
-      svgParts.push(`<rect x="${left}" y="${top}" width="${w}" height="${h}" fill="none" stroke="#000000" stroke-width="1.2"/>`);
+      svgParts.push(`<rect x="${left}" y="${top}" width="${w}" height="${h}" fill="none" stroke="${axisStroke}" stroke-width="1.2"/>`);
     } else {
       svgParts.push(`<line x1="${left}" y1="${top}" x2="${left}" y2="${top + h}" stroke="${axisStroke}" stroke-width="1.2"/>`);
       svgParts.push(`<line x1="${left}" y1="${top + h}" x2="${left + w}" y2="${top + h}" stroke="${axisStroke}" stroke-width="1.2"/>`);
       if (cfg.frameStyle === 'loro') {
-        svgParts.push(`<line x1="${left}" y1="${top}" x2="${left + w}" y2="${top}" stroke="#DFD6CA" stroke-width="0.8"/>`);
-        svgParts.push(`<line x1="${left + w}" y1="${top}" x2="${left + w}" y2="${top + h}" stroke="#DFD6CA" stroke-width="0.8"/>`);
+        svgParts.push(`<line x1="${left}" y1="${top}" x2="${left + w}" y2="${top}" stroke="${ink.gridStroke}" stroke-width="0.8"/>`);
+        svgParts.push(`<line x1="${left + w}" y1="${top}" x2="${left + w}" y2="${top + h}" stroke="${ink.gridStroke}" stroke-width="0.8"/>`);
       }
     }
 
@@ -196,8 +218,7 @@ const ChartStudio = (() => {
       svgParts.push(`<text x="${left + w / 2}" y="${28}" text-anchor="middle" fill="${esc(cfg.textColor)}" font-family="${esc(tFont)}" font-size="${cfg.titleSize}" font-weight="600">${esc(titleStr)}</text>`);
     }
     if (subStr) {
-      const subFill = (cfg.textColor === '#000000' || cfg.textColor === '#111111') ? '#333333' : '#6E635B';
-      svgParts.push(`<text x="${left + w / 2}" y="${48}" text-anchor="middle" fill="${subFill}" font-family="${esc(cfg.fontFamily)}" font-size="${Math.max(10, cfg.labelSize - 1)}">${esc(subStr)}</text>`);
+      svgParts.push(`<text x="${left + w / 2}" y="${48}" text-anchor="middle" fill="${ink.mutedText}" font-family="${esc(cfg.fontFamily)}" font-size="${Math.max(10, cfg.labelSize - 1)}">${esc(subStr)}</text>`);
     }
     if (cfg.xLabel) {
       svgParts.push(`<text x="${left + w / 2}" y="${top + h + 44}" text-anchor="middle" fill="${esc(cfg.textColor)}" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.labelSize}" font-weight="600">${esc(cfg.xLabel)}</text>`);
@@ -210,6 +231,7 @@ const ChartStudio = (() => {
 
   function renderStatsBadge(svgParts, cfg, box, lines, align = 'top-right') {
     if (!cfg.showStatsBox || !lines || !lines.length) return;
+    const ink = themeInk(cfg);
     const lineH = cfg.legendSize + 5;
     const maxChars = Math.max(...lines.map(l => l.length));
     const bw = Math.min(box.w - 20, Math.max(165, maxChars * (cfg.legendSize * 0.58) + 22));
@@ -217,7 +239,7 @@ const ChartStudio = (() => {
     const bx = align.includes('left') ? box.left + 12 : box.left + box.w - bw - 12;
     const by = align.includes('bottom') ? box.top + box.h - bh - 12 : box.top + 12;
 
-    svgParts.push(`<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="2" fill="${esc(cfg.bgColor)}" fill-opacity="0.94" stroke="#B8ADA0" stroke-width="0.9"/>`);
+    svgParts.push(`<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="2" fill="${esc(cfg.bgColor)}" fill-opacity="0.94" stroke="${ink.borderStroke}" stroke-width="0.9"/>`);
     lines.forEach((ln, idx) => {
       svgParts.push(`<text x="${bx + 10}" y="${by + 14 + idx * lineH}" fill="${esc(cfg.textColor)}" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.legendSize}" font-weight="${idx === 0 ? '600' : '400'}">${esc(ln)}</text>`);
     });
@@ -227,7 +249,12 @@ const ChartStudio = (() => {
   function renderSVG(spec, userCfg = {}) {
     const cfg = { ...defaultConfig(), ...spec.defaults, ...userCfg };
     const W = Number(cfg.width) || 780;
-    const H = spec.type === 'km_survival' ? Math.max(540, Number(cfg.height) || 540) : (Number(cfg.height) || 480);
+    const baseH = Number(cfg.height) || 480;
+    const H = spec.type === 'km_survival'
+      ? Math.max(540, baseH)
+      : (spec.type === 'forest_hr' && Array.isArray(spec.items) && spec.items.length > 8
+          ? Math.max(baseH, 145 + spec.items.length * 36)
+          : baseH);
     const colors = getColors(cfg, 12);
 
     const svgParts = [
@@ -316,9 +343,17 @@ const ChartStudio = (() => {
   /* 2. Mean ± 95% CI Bar Plot */
   function renderMeanBar(svgParts, spec, cfg, colors, W, H) {
     const groups = spec.groups;
-    const highs = groups.map(g => g.ciHigh ?? (g.mean + g.sd));
-    const lows = groups.map(g => Math.min(0, g.ciLow ?? 0));
-    const yAxis = buildTicks(Math.min(...lows), Math.max(...highs) * 1.14, cfg.yMin, cfg.yMax, cfg.yStep, 6);
+    const ink = themeInk(cfg);
+    const highs = groups.map(g => g.ciHigh ?? (g.mean + (g.sd || 0)));
+    const lows = groups.map(g => Math.min(0, g.ciLow ?? g.mean ?? 0));
+    const yMaxData = Math.max(0, ...highs);
+    const yMinData = Math.min(0, ...lows);
+    const ySpan = Math.max(1e-6, yMaxData - yMinData);
+    const yAxis = buildTicks(
+      yMinData < 0 ? yMinData - ySpan * 0.12 : 0,
+      yMaxData > 0 ? yMaxData + ySpan * 0.14 : 0,
+      cfg.yMin, cfg.yMax, cfg.yStep, 6
+    );
     const box = { left: 74, top: 66, w: W - 110, h: H - 130 };
     const mapY = v => box.top + box.h - ((v - yAxis.min) / (yAxis.max - yAxis.min)) * box.h;
 
@@ -327,7 +362,7 @@ const ChartStudio = (() => {
     const k = groups.length;
     const slotW = box.w / k;
     const bw = Math.min(72, slotW * 0.44);
-    const yZero = mapY(Math.max(yAxis.min, 0));
+    const yZero = mapY(Math.min(yAxis.max, Math.max(yAxis.min, 0)));
 
     groups.forEach((g, gi) => {
       const cx = box.left + (gi + 0.5) * slotW;
@@ -336,9 +371,9 @@ const ChartStudio = (() => {
       svgParts.push(`<rect x="${(cx - bw / 2).toFixed(1)}" y="${Math.min(ym, yZero).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.abs(yZero - ym).toFixed(1)}" fill="${col}" fill-opacity="0.78" stroke="${col}" stroke-width="1.2"/>`);
       if (Number.isFinite(g.ciLow) && Number.isFinite(g.ciHigh)) {
         const yLo = mapY(g.ciLow), yHi = mapY(g.ciHigh);
-        svgParts.push(`<line x1="${cx}" y1="${yHi.toFixed(1)}" x2="${cx}" y2="${yLo.toFixed(1)}" stroke="#231F1D" stroke-width="${cfg.lineWidth * 0.8}"/>`);
-        svgParts.push(`<line x1="${cx - 8}" y1="${yHi.toFixed(1)}" x2="${cx + 8}" y2="${yHi.toFixed(1)}" stroke="#231F1D" stroke-width="${cfg.lineWidth * 0.8}"/>`);
-        svgParts.push(`<line x1="${cx - 8}" y1="${yLo.toFixed(1)}" x2="${cx + 8}" y2="${yLo.toFixed(1)}" stroke="#231F1D" stroke-width="${cfg.lineWidth * 0.8}"/>`);
+        svgParts.push(`<line x1="${cx}" y1="${yHi.toFixed(1)}" x2="${cx}" y2="${yLo.toFixed(1)}" stroke="${ink.strongStroke}" stroke-width="${cfg.lineWidth * 0.8}"/>`);
+        svgParts.push(`<line x1="${cx - 8}" y1="${yHi.toFixed(1)}" x2="${cx + 8}" y2="${yHi.toFixed(1)}" stroke="${ink.strongStroke}" stroke-width="${cfg.lineWidth * 0.8}"/>`);
+        svgParts.push(`<line x1="${cx - 8}" y1="${yLo.toFixed(1)}" x2="${cx + 8}" y2="${yLo.toFixed(1)}" stroke="${ink.strongStroke}" stroke-width="${cfg.lineWidth * 0.8}"/>`);
       }
     });
     renderStatsBadge(svgParts, cfg, box, spec.statsLines);
@@ -516,9 +551,10 @@ const ChartStudio = (() => {
     });
 
     // Right-side SPSS-style Legend (Line + censored mark)
+    const ink = themeInk(cfg);
     const lx = box.left + box.w + 16, ly = box.top + 4;
     const legH = curves.length * 38 + 26;
-    svgParts.push(`<rect x="${lx}" y="${ly}" width="${W - lx - 12}" height="${legH}" fill="${esc(cfg.bgColor)}" stroke="#B8ADA0" stroke-width="0.9"/>`);
+    svgParts.push(`<rect x="${lx}" y="${ly}" width="${W - lx - 12}" height="${legH}" fill="${esc(cfg.bgColor)}" stroke="${ink.borderStroke}" stroke-width="0.9"/>`);
     svgParts.push(`<text x="${lx + 10}" y="${ly + 17}" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.legendSize}" font-weight="700" fill="${esc(cfg.textColor)}">${esc(cfg.legendTitle || 'Survival Groups')}</text>`);
 
     curves.forEach((c, idx) => {
@@ -531,7 +567,7 @@ const ChartStudio = (() => {
       const cy2 = by + 15;
       svgParts.push(`<line x1="${lx + 15}" y1="${cy2 - 4}" x2="${lx + 23}" y2="${cy2 - 4}" stroke="${col}" stroke-width="1.3"/>`);
       svgParts.push(`<line x1="${lx + 19}" y1="${cy2 - 8}" x2="${lx + 19}" y2="${cy2}" stroke="${col}" stroke-width="1.3"/>`);
-      svgParts.push(`<text x="${lx + 34}" y="${cy2}" font-family="${esc(cfg.fontFamily)}" font-size="${Math.max(8.5, cfg.legendSize - 1)}" fill="#6E635B">${esc(c.group)}-censored</text>`);
+      svgParts.push(`<text x="${lx + 34}" y="${cy2}" font-family="${esc(cfg.fontFamily)}" font-size="${Math.max(8.5, cfg.legendSize - 1)}" fill="${ink.mutedText}">${esc(c.group)}-censored</text>`);
     });
 
     renderStatsBadge(svgParts, cfg, box, spec.statsLines, 'bottom-left');
@@ -554,18 +590,26 @@ const ChartStudio = (() => {
   /* 7. Forest Plot (Cox Adjusted HR / Regression / Risk) */
   function renderForestPlot(svgParts, spec, cfg, colors, W, H) {
     const items = spec.items; // [{ label, est, ciLow, ciHigh, p }]
+    const ink = themeInk(cfg);
     const nullVal = spec.nullVal ?? 1.0;
     const maxHi = Math.min(15, Math.max(...items.map(d => d.ciHigh), nullVal * 1.8));
     const minLo = Math.min(...items.map(d => d.ciLow), nullVal * 0.4);
     const xAxis = buildTicks(Math.max(0, minLo - 0.1), maxHi * 1.08, cfg.xMin, cfg.xMax, cfg.xStep, 5);
-    const box = { left: 185, top: 66, w: W - 405, h: Math.max(180, H - 135) };
+    const dispLabels = items.map(it => {
+      const s = String(it.label || '');
+      return s.length > 38 ? s.slice(0, 37) + '…' : s;
+    });
+    const maxLblLen = Math.max(14, ...dispLabels.map(s => s.length));
+    const leftPad = Math.min(255, Math.max(185, Math.round(maxLblLen * (cfg.tickSize * 0.58) + 22)));
+    const rightPad = 215;
+    const box = { left: leftPad, top: 66, w: Math.max(220, W - leftPad - rightPad), h: Math.max(180, H - 135) };
     const mapX = v => box.left + ((Math.min(xAxis.max, Math.max(xAxis.min, v)) - xAxis.min) / (xAxis.max - xAxis.min)) * box.w;
 
     renderFrameAndAxes(svgParts, cfg, box, xAxis, null);
 
     // Null reference vertical dashed line
     const nx = mapX(nullVal);
-    svgParts.push(`<line x1="${nx.toFixed(1)}" y1="${box.top}" x2="${nx.toFixed(1)}" y2="${box.top + box.h}" stroke="#231F1D" stroke-dasharray="4,4" stroke-width="1.2"/>`);
+    svgParts.push(`<line x1="${nx.toFixed(1)}" y1="${box.top}" x2="${nx.toFixed(1)}" y2="${box.top + box.h}" stroke="${ink.strongStroke}" stroke-dasharray="4,4" stroke-width="1.2"/>`);
 
     const k = items.length;
     items.forEach((it, idx) => {
@@ -574,7 +618,7 @@ const ChartStudio = (() => {
       const col = isSig ? colors[0] : colors[1];
       const xLo = mapX(it.ciLow), xHi = mapX(it.ciHigh), xEst = mapX(it.est);
 
-      svgParts.push(`<text x="${box.left - 12}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.tickSize}" font-weight="600" fill="${esc(cfg.textColor)}">${esc(it.label)}</text>`);
+      svgParts.push(`<text x="${box.left - 12}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.tickSize}" font-weight="600" fill="${esc(cfg.textColor)}">${esc(dispLabels[idx])}</text>`);
       svgParts.push(`<line x1="${xLo.toFixed(1)}" y1="${py.toFixed(1)}" x2="${xHi.toFixed(1)}" y2="${py.toFixed(1)}" stroke="${col}" stroke-width="${cfg.lineWidth}"/>`);
       svgParts.push(`<line x1="${xLo.toFixed(1)}" y1="${(py - 5).toFixed(1)}" x2="${xLo.toFixed(1)}" y2="${(py + 5).toFixed(1)}" stroke="${col}" stroke-width="1.4"/>`);
       svgParts.push(`<line x1="${xHi.toFixed(1)}" y1="${(py - 5).toFixed(1)}" x2="${xHi.toFixed(1)}" y2="${(py + 5).toFixed(1)}" stroke="${col}" stroke-width="1.4"/>`);
@@ -590,6 +634,7 @@ const ChartStudio = (() => {
   /* 8. Annotated Correlation Matrix Heatmap */
   function renderCorrHeatmap(svgParts, spec, cfg, colors, W, H) {
     const { labels, rMat, pMat } = spec;
+    const ink = themeInk(cfg);
     const k = labels.length;
     const size = Math.min(W - 220, H - 140);
     const left = (W - size) / 2 + 20;
@@ -600,7 +645,7 @@ const ChartStudio = (() => {
       svgParts.push(`<text x="${W / 2}" y="30" text-anchor="middle" font-family="${esc(cfg.titleFontFamily)}" font-size="${cfg.titleSize}" font-weight="600" fill="${esc(cfg.textColor)}">${esc(cfg.title)}</text>`);
     }
     if (cfg.subtitle) {
-      svgParts.push(`<text x="${W / 2}" y="49" text-anchor="middle" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.labelSize - 1}" fill="#6E635B">${esc(cfg.subtitle)}</text>`);
+      svgParts.push(`<text x="${W / 2}" y="49" text-anchor="middle" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.labelSize - 1}" fill="${ink.mutedText}">${esc(cfg.subtitle)}</text>`);
     }
 
     function corrColor(r) {
@@ -628,9 +673,10 @@ const ChartStudio = (() => {
         const rv = rMat[i][j];
         const pv = pMat[i][j];
         const bg = corrColor(rv);
-        const txtCol = Math.abs(rv) > 0.52 ? '#FFFFFF' : cfg.textColor;
+        // Light ivory cell backgrounds always need dark ink even in Nocturne dark mode!
+        const txtCol = Math.abs(rv) > 0.52 ? '#FFFFFF' : '#211B18';
         const stars = (i === j) ? '' : (pv < 0.001 ? '***' : (pv < 0.01 ? '**' : (pv < 0.05 ? '*' : '')));
-        svgParts.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cell.toFixed(1)}" height="${cell.toFixed(1)}" fill="${bg}" stroke="#FAF7F2" stroke-width="1.5"/>`);
+        svgParts.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cell.toFixed(1)}" height="${cell.toFixed(1)}" fill="${bg}" stroke="${esc(cfg.bgColor)}" stroke-width="1.5"/>`);
         svgParts.push(`<text x="${(x + cell / 2).toFixed(1)}" y="${(y + cell / 2 + 4).toFixed(1)}" text-anchor="middle" font-family="${esc(cfg.fontFamily)}" font-size="${cfg.tickSize}" font-weight="600" fill="${txtCol}">${rv.toFixed(2)}${stars}</text>`);
       }
     }

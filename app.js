@@ -3488,12 +3488,13 @@ const App = (() => {
       const preferredPos = levels.find(l => /^(1|1:|yes|true|positive|deceased|dead|with tumor|stage iii|high)/i.test(String(l))) || levels[levels.length - 1] || '1';
       if (!state.logPosVal || !levels.includes(state.logPosVal)) state.logPosVal = preferredPos;
 
+      const derivedSetLog = new Set((state.derivedGroups || []).map(g => g.newCol));
       const candCols = state.columns.filter(c =>
         c.name !== defaultOut &&
         c.uniqueCount >= 2 &&
         (c.type === 'numeric' || c.uniqueCount <= 10) &&
         !isLikelyIdOrMetaCol(c)
-      );
+      ).sort((a, b) => (derivedSetLog.has(b.name) ? 1 : 0) - (derivedSetLog.has(a.name) ? 1 : 0));
       const defaultUniSet = new Set(
         [...candCols].sort((a, b) => a.missing - b.missing).slice(0, Math.min(8, candCols.length)).map(c => c.name)
       );
@@ -3531,6 +3532,10 @@ const App = (() => {
           </select>
         </div>
         <div class="form-group"><label class="form-label">1. 單變項候選因子 (Crude OR)</label>
+          <div class="btn-group" style="margin-bottom:6px;">
+            <button type="button" class="btn-lp btn-sm" onclick="App.selectAllLogCand(true)">全選</button>
+            <button type="button" class="btn-lp btn-sm" onclick="App.selectAllLogCand(false)">清空（自行勾選單一因子）</button>
+          </div>
           <div class="checkbox-list">${candList}</div>
         </div>
         <div class="form-group">
@@ -3538,6 +3543,7 @@ const App = (() => {
           <div class="btn-group" style="margin-bottom:6px;">
             <button type="button" class="btn-lp btn-sm" onclick="App.autoFilterLogMulti(0.10)">自動勾選單變項 p &lt; 0.10</button>
             <button type="button" class="btn-lp btn-sm" onclick="App.autoFilterLogMulti(0.05)">p &lt; 0.05</button>
+            <button type="button" class="btn-lp btn-sm" onclick="App.clearLogMulti()">清空（僅看單變項）</button>
           </div>
           <div class="checkbox-list" id="logMultiBox">${multiList}</div>
         </div>
@@ -3547,6 +3553,23 @@ const App = (() => {
         </div>
       `;
     }
+  }
+
+  function selectAllLogCand(selectAll) {
+    document.querySelectorAll('.log-cand-chk').forEach(el => { el.checked = Boolean(selectAll); });
+    if (selectAll) {
+      runMedAAnalysis();
+    } else {
+      const area = document.getElementById('medAResultArea');
+      if (area) area.innerHTML = '<div class="lp-card" style="color:var(--lp-taupe);">已清空單變項候選因子，請於左側勾選欲分析之因子即可立即計算單變項羅吉斯 OR 與森林圖。</div>';
+    }
+  }
+
+  function clearLogMulti() {
+    state.logMultiSelected = [];
+    document.querySelectorAll('.log-multi-chk').forEach(el => { el.checked = false; });
+    runMedAAnalysis();
+    toast('已切換為「純單變項 Univariate Logistic」模式');
   }
 
   function onLogOutcomeChange(col) {
@@ -3844,9 +3867,12 @@ const App = (() => {
       }
 
       else if (sub === 'multicorr') {
-        const yCol = document.getElementById('regYCol').value;
+        const yCol = document.getElementById('regYCol')?.value;
         const method = document.getElementById('regCorrMethod').value;
         const xAll = getColsByFilter(c => (c.type === 'numeric' || (c.isNumeric && c.uniqueCount === 2)) && c.name !== yCol);
+        if (!yCol || xAll.length === 0) {
+          throw new Error('資料集至少需要 2 個連續數值欄位，方可進行相關矩陣熱圖與多元線性迴歸分析。');
+        }
         const multiSel = [...document.querySelectorAll('.reg-multi-chk:checked')].map(el => el.value).filter(c => c !== yCol);
 
         const res = StatsEngine.correlationMatrixAndMultiReg(state.rows, yCol, xAll, multiSel, method);
@@ -3936,6 +3962,10 @@ const App = (() => {
         const res = StatsEngine.logisticUniMultiPipeline(state.rows, yCol, posVal, colDefs, multiNames);
         state._lastLogRows = res.tableRows;
         const mi = res.modelInfo;
+        const uniFirstLog = res.tableRows.find(r => r.uni)?.uni;
+        const dispLogN = multiNames.length ? res.multiN : (uniFirstLog?.n ?? res.multiN);
+        const dispLogEv = multiNames.length ? res.multiEvents : (uniFirstLog?.events ?? res.multiEvents);
+        const logModeLabel = multiNames.length ? '多變項羅吉斯迴歸' : '單變項羅吉斯迴歸 (Univariate Logistic)';
 
         const bodyHtml = res.tableRows.map(r => {
           const uTxt = r.uni ? `${r.uni.or.toFixed(3)} (${r.uni.ciLow.toFixed(3)}–${r.uni.ciHigh.toFixed(3)})` : '—';
@@ -3978,7 +4008,7 @@ const App = (() => {
               </table>
             </div>
             <div id="logFootnoteLive" class="footnote-note">
-              多變項羅吉斯迴歸模型（完整個案 N = ${res.multiN}，事件數 = ${res.multiEvents}）變數篩選標準：${esc(state.logCriteriaText)}
+              ${logModeLabel}（完整個案 N = ${dispLogN}，事件數 = ${dispLogEv}）變數篩選標準：${esc(state.logCriteriaText)}
             </div>
           </div>`;
         area.innerHTML = tbl;
@@ -3990,14 +4020,14 @@ const App = (() => {
             return { label: r.label, est: src.or, ciLow: src.ciLow, ciHigh: src.ciHigh, p: src.p };
           });
 
-        const sigLog = res.tableRows.filter(r => r.multi && r.multi.p < 0.05);
-        const logZh = `以 ${yCol} = ${posVal} 為陽性結局進行多變項羅吉斯迴歸（N = ${res.multiN}，事件數 = ${res.multiEvents}${mi ? `，C-statistic = ${mi.cStat.toFixed(3)}，Nagelkerke R² = ${mi.nagelkerkeR2.toFixed(3)}，模型整體 p = ${StatsEngine.fmtPPlain(mi.lrP)}` : ''}）：${sigLog.length ? sigLog.map(r => `${r.label} 為獨立顯著因子（Adjusted OR = ${r.multi.or.toFixed(3)}, 95% CI: ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)}）`).join('；') : '所納入之多變項共變項均未達獨立顯著水準'}。`;
-        const logEn = `In multivariable logistic regression predicting ${yCol} = ${posVal} (N = ${res.multiN}, ${res.multiEvents} events${mi ? `; C-statistic = ${mi.cStat.toFixed(3)}, Nagelkerke R² = ${mi.nagelkerkeR2.toFixed(3)}, likelihood-ratio χ²(${mi.df}) = ${mi.lrChi2.toFixed(2)}, p = ${StatsEngine.fmtPPlain(mi.lrP)}` : ''}), ${sigLog.length ? sigLog.map(r => `${r.label} was independently associated with the outcome (adjusted OR = ${r.multi.or.toFixed(3)}, 95% CI ${r.multi.ciLow.toFixed(3)}–${r.multi.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(r.multi.p)})`).join('; ') : 'none of the included covariates reached independent statistical significance'}.`;
+        const sigLog = res.tableRows.filter(r => (multiNames.length ? r.multi : r.uni) && (multiNames.length ? r.multi.p : r.uni.p) < 0.05);
+        const logZh = `以 ${yCol} = ${posVal} 為陽性結局進行${logModeLabel}（N = ${dispLogN}，事件數 = ${dispLogEv}${mi ? `，C-statistic = ${mi.cStat.toFixed(3)}，Nagelkerke R² = ${mi.nagelkerkeR2.toFixed(3)}，模型整體 p = ${StatsEngine.fmtPPlain(mi.lrP)}` : ''}）：${sigLog.length ? sigLog.map(r => { const s = multiNames.length ? r.multi : r.uni; return `${r.label} 達統計顯著（${multiNames.length ? 'Adjusted' : 'Crude'} OR = ${s.or.toFixed(3)}, 95% CI: ${s.ciLow.toFixed(3)}–${s.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(s.p)}）`; }).join('；') : '所納入之預測因子均未達統計顯著水準'}。`;
+        const logEn = `In ${multiNames.length ? 'multivariable' : 'univariate'} logistic regression predicting ${yCol} = ${posVal} (N = ${dispLogN}, ${dispLogEv} events${mi ? `; C-statistic = ${mi.cStat.toFixed(3)}, Nagelkerke R² = ${mi.nagelkerkeR2.toFixed(3)}, likelihood-ratio χ²(${mi.df}) = ${mi.lrChi2.toFixed(2)}, p = ${StatsEngine.fmtPPlain(mi.lrP)}` : ''}), ${sigLog.length ? sigLog.map(r => { const s = multiNames.length ? r.multi : r.uni; return `${r.label} was significantly associated with the outcome (${multiNames.length ? 'adjusted' : 'crude'} OR = ${s.or.toFixed(3)}, 95% CI ${s.ciLow.toFixed(3)}–${s.ciHigh.toFixed(3)}, p = ${StatsEngine.fmtPPlain(s.p)})`; }).join('; ') : 'none of the included covariates reached statistical significance'}.`;
 
         mountActiveChart({
           moduleTitle: `羅吉斯迴歸並排表與 OR 森林圖 (${yCol} = ${posVal})`,
-          subtitle: `多變項完整樣本 N = ${res.multiN} (陽性事件 = ${res.multiEvents}${mi ? `, AUC = ${mi.cStat.toFixed(3)}` : ''})`,
-          rationaleHtml: `<div class="advisor-box"><div class="advisor-title">多變項羅吉斯迴歸篩選準則</div><p class="advisor-text">${esc(state.logCriteriaText)}</p></div>`,
+          subtitle: `${logModeLabel}完整樣本 N = ${dispLogN} (陽性事件 = ${dispLogEv}${mi ? `, AUC = ${mi.cStat.toFixed(3)}` : ''})`,
+          rationaleHtml: `<div class="advisor-box"><div class="advisor-title">羅吉斯迴歸變數篩選準則</div><p class="advisor-text">${esc(state.logCriteriaText)}</p></div>`,
           tablesHtml: tbl,
           interpretation: logZh,
           interpretationEn: logEn,
@@ -4007,7 +4037,7 @@ const App = (() => {
             items: forestItems,
             defaults: {
               title: multiNames.length ? `Multivariable Logistic Regression — Adjusted Odds Ratios (${yCol})` : `Univariate Logistic Odds Ratios (${yCol})`,
-              subtitle: mi ? `N = ${mi.n}, Events = ${mi.events}, C-stat = ${mi.cStat.toFixed(3)}, Nagelkerke R² = ${mi.nagelkerkeR2.toFixed(3)}` : '',
+              subtitle: mi ? `N = ${mi.n}, Events = ${mi.events}, C-stat = ${mi.cStat.toFixed(3)}, Nagelkerke R² = ${mi.nagelkerkeR2.toFixed(3)}` : `N = ${dispLogN}, Events = ${dispLogEv} (Univariate OR)`,
               xLabel: 'Odds Ratio (95% CI)',
               yLabel: ''
             }
@@ -5819,6 +5849,8 @@ const App = (() => {
     onRegYChange,
     onRegMultiToggle,
     onRegCriteriaInput,
+    selectAllLogCand,
+    clearLogMulti,
     onLogOutcomeChange,
     onLogPosValChange,
     onLogMultiToggle,
